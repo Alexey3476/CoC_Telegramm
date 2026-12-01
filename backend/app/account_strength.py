@@ -101,6 +101,23 @@ def evaluate(profile):
 def rank(profiles):
     rows = [evaluate(p) for p in profiles]
     for row in rows:
+        # Across TH levels compare all observed development dimensions directly.
+        # A mixed pair has no defensible ordering without assigning weights.
+        known = {k for k, v in row["components"].items() if v is not None}
+        ahead = behind = mixed = tied = 0
+        for other in rows:
+            if other is row or not known or known != {k for k,v in other["components"].items() if v is not None}:
+                continue
+            differences = [row["components"][k] - other["components"][k] for k in known]
+            if min(differences) >= 0 and max(differences) > 0:
+                ahead += 1
+            elif max(differences) <= 0 and min(differences) < 0:
+                behind += 1
+            elif max(differences) == min(differences) == 0:
+                tied += 1
+            else:
+                mixed += 1
+        row["armyComparison"] = {"ahead": ahead, "behind": behind, "mixed": mixed, "tied": tied}
         peers = [
             r["development"]
             for r in rows

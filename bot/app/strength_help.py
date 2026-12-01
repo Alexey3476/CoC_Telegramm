@@ -9,3 +9,11 @@ HELP_PAGES = [
 
 def explanation_text():
     return "\n\n".join(title + "\n" + text for title, text in HELP_PAGES)
+
+
+def army_comparison(item):
+    result = item.get("armyComparison")
+    if not result or not sum(result.values()):
+        return "Пока нет сопоставимых армий."
+    return (f"Армия по доступным категориям: впереди {result['ahead']}, "
+            f"позади {result['behind']}, наравне {result['tied']}, разные преимущества у {result['mixed']}.")

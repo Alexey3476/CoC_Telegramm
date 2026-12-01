@@ -270,6 +270,9 @@ async def view(route, owner, storage, group, fetch):
         d["r"] = [[labels[k], "Баллы", str(v) if v is not None else "Нет данных"] for k,v in item["contributions"].items()]
         d["k"] = [["TH", item.get("townHallLevel")], ["Индекс", item.get("accountStrength")]]
         d["f"] = f"Доступность данных: {item['coverage']}%. Ратуша: +{item['thContribution']} баллов."
+        comparison = item.get("armyComparison") or {}
+        if sum(comparison.values()):
+            d["s"] = f"Армия лучше {comparison['ahead']} из {sum(comparison.values())} сопоставимых"
         button("Как считается", "strength_help", page=0, back=dict(route))
         buttons.append(("← К списку", route.get("back", {"s": "strength"})))
     elif kind == "strength_help":

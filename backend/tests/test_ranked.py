@@ -73,3 +73,56 @@ def test_season_replay_partial_and_restart(tmp_path):
     store.seasons("#P", [{"id": 42, "place": None, "used": 4}])
     assert ProgressStore(path).seasons("#P", []) == [{"id": 42, "place": 5, "used": 4}]
     assert store.seasons("#Q", []) == []
+
+
+def test_group_is_a_separate_source_and_requires_matching_member():
+    group = {
+        "members": [{"playerTag": "#Q"}],
+        "defenseLogs": [{"stars": 2}, {"stars": 3}],
+    }
+    assert not summarize({"tag": "#P"}, {}, {}, group)["groupRates"]
+    result = summarize({"tag": "#Q"}, {}, {}, group)
+    assert result["groupRates"]["holds"]["successes"] == 1
+    assert result["groupRates"]["holds"]["trials"] == 2
+    assert not result["modes"]
+
+
+def test_ranked_sources_cached_and_independent():
+    import asyncio
+    import httpx
+    from app.cache import TTLCache
+    from app.ranked import ranked_report
+
+    async def run():
+        paths = []
+
+        def upstream(request):
+            paths.append(request.url.path)
+            if request.url.path.endswith("battlelog"):
+                return httpx.Response(403)
+            if request.url.path.endswith("leaguehistory"):
+                return httpx.Response(
+                    200, json={"items": [{"leagueSeasonId": 42, "maxBattles": 8}]}
+                )
+            assert request.url.params["playerTag"] == "#P0"
+            return httpx.Response(
+                200, json={"members": [{"playerTag": "#P0", "leagueTrophies": 7}]}
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            cache = TTLCache()
+            profile = {
+                "tag": "#P0",
+                "currentLeagueGroupTag": "#GROUP",
+                "currentLeagueSeasonId": 42,
+            }
+            for _ in range(2):
+                result = await ranked_report(client, cache, profile)
+                assert result["groupTrophies"] == 7
+                assert (
+                    not result["available"]["battles"]
+                    and result["available"]["history"]
+                )
+            assert paths.count("/v1/players/#P0/leaguehistory") == 1
+
+    asyncio.run(run())

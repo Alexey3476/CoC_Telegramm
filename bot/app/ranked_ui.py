@@ -3,8 +3,13 @@ def ranked_lines(report):
     if not report:
         return []
     lines = [str(report.get("tier") or "Рейтинговые бои")]
-    for mode, metrics in report.get("modes", {}).items():
-        label = "Легенда" if mode == "legend" else "Турнир"
+    modes = dict(report.get("modes", {}))
+    if report.get("groupRates"):
+        modes["group"] = report["groupRates"]
+    for mode, metrics in modes.items():
+        label = {"legend": "Легенда", "ranked": "Турнир", "group": "Текущая группа"}[
+            mode
+        ]
         for key, title in (("triples", "тройки"), ("holds", "защиты без тройки")):
             metric = metrics.get(key)
             if metric:
@@ -19,11 +24,27 @@ def ranked_lines(report):
             lines.append(f"Последний сезон в истории: место {last['place']}")
         if last.get("used") is not None and last.get("limit"):
             lines.append(f"Атак в том сезоне: {last['used']} из {last['limit']}")
+        comparable = [
+            s
+            for s in seasons
+            if last.get("tier") is not None
+            and s.get("tier") == last["tier"]
+            and type(s.get("used")) is int
+            and type(s.get("limit")) is int
+            and 0 <= s["used"] <= s["limit"]
+            and s["limit"] > 0
+        ]
+        if len(comparable) > 1:
+            used = sum(s["used"] for s in comparable)
+            possible = sum(s["limit"] for s in comparable)
+            lines.append(
+                f"Та же лига · {len(comparable)} сез.: использовано {used}/{possible} атак."
+            )
     if report.get("groupTrophies") is not None:
         lines.append(f"Кубки текущей группы: {report['groupTrophies']}")
     if report.get("legendRank"):
         lines.append(f"Место в текущем сезоне Legend: {report['legendRank']}")
-    if not report.get("modes"):
+    if not modes:
         lines.append("Нет наблюдаемых рейтинговых боёв.")
     for role, label in (("attack", "Атака"), ("defense", "Защита")):
         comparison = report.get("war", {}).get(role, {})

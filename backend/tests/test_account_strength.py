@@ -36,3 +36,11 @@ def test_builder_base_excluded_and_peers():
     rows = rank([a, b])
     assert rows[0]["tag"] == "#B"
     assert rows[0]["peerPercentile"] == 75
+
+
+def test_army_can_outdevelop_higher_th_and_mixed_is_unordered():
+    low, high, mixed = profile(14, 8), profile(16, 3), profile(15, 9)
+    high["tag"], mixed["tag"] = "#B", "#C"
+    mixed["heroes"][0]["level"] = 2
+    measured = {row["tag"]: row for row in rank([low, high, mixed])}
+    assert measured["#A"]["armyComparison"] == {"ahead": 1, "behind": 0, "mixed": 1, "tied": 0}

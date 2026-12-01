@@ -27,6 +27,7 @@ async def main():
                 "donations": 123456,
                 "accountStrength": 188.99,
                 "coverage": 100,
+                "armyComparison": {"ahead": 21, "behind": 10, "tied": 1, "mixed": 7},
                 "thContribution": 180,
                 "contributions": {"heroes": 2.7, "troops": 2.7, "spells": 1.35, "siege": .9, "equipment": 1.35},
             }

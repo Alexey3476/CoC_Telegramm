@@ -2185,6 +2185,8 @@ async def village_strength(update, context):
             names = {"heroes": "Герои", "troops": "Войска", "spells": "Заклинания", "siege": "Осадные машины", "equipment": "Снаряжение"}
             text += "\nВклад категорий в баллы:\n" + "\n".join(f"{names[k]}: {v if v is not None else 'нет данных'}" for k,v in item['contributions'].items())
             text += "\nПерцентиль среди равных TH: " + str(item.get('peerPercentile') if item.get('peerPercentile') is not None else "—") + f" · сопоставимых аккаунтов: {item.get('peerCount', 0)}"
+            from app.strength_help import army_comparison
+            text += "\n" + army_comparison(item)
             text += "\nMaxLevel API не гарантирует максимум данной TH. Постройки не измеряются."
             keyboard = [[InlineKeyboardButton("← К списку", callback_data=f"village:list:{index//10}")]]
             keyboard.insert(0, [InlineKeyboardButton("Как считается", callback_data=f"village:help:{index}")])

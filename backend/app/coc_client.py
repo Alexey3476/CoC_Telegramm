@@ -55,10 +55,10 @@ def encode_tag(tag: str) -> str:
     return normalize_tag(tag).replace("#", "%23")
 
 
-async def fetch_with_cache(client, redis, cache_key, url):
+async def fetch_with_cache(client, redis, cache_key, url, *, recover_key=True):
     async def load():
         async with redis.outbound:
-            return await _fetch_with_cache(client, redis, cache_key, url)
+            return await _fetch_with_cache(client, redis, cache_key, url, recover_key=recover_key)
     return await redis.singleflight(cache_key, load)
 
 
@@ -67,6 +67,7 @@ async def _fetch_with_cache(
     redis: TTLCache,
     cache_key: str,
     url: str,
+    *, recover_key: bool = True,
 ) -> dict[str, Any]:
     cached = await get_cached_json(redis, cache_key)
     if cached:
@@ -90,7 +91,7 @@ async def _fetch_with_cache(
     if response.status_code == 403:
         manager = getattr(client, "key_manager", None)
         changed = bool(manager and client.headers.get("Authorization") != credential)
-        if manager and (changed or await manager.recover() or client.headers.get("Authorization") != credential):
+        if recover_key and manager and (changed or await manager.recover() or client.headers.get("Authorization") != credential):
             response = await client.get(url)
             if response.status_code == 200:
                 payload = response.json()

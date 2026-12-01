@@ -73,7 +73,7 @@ def summarize(profile, battles, history, group):
         reverse=True,
     )
     records = []
-    for season in seasons[:12]:
+    for season in seasons[:52]:
         wins, losses = (
             count(season.get("attackWins")),
             count(season.get("attackLosses")),
@@ -84,12 +84,28 @@ def summarize(profile, battles, history, group):
                 "tier": count(season.get("leagueTierId")),
                 "place": count(season.get("placement")),
                 "limit": count(season.get("maxBattles")),
+                "defended": count(season.get("defenseWins")),
+                "lostDefenses": count(season.get("defenseLosses")),
+                "attackStars": count(season.get("attackStars")),
+                "defenseStars": count(season.get("defenseStars")),
                 "used": wins + losses if None not in (wins, losses) else None,
             }
         )
     roster = group.get("members") or []
     member = next((m for m in roster if m.get("playerTag") == profile["tag"]), {})
+    group_rates = {}
+    if member:
+        for field, role in (("attackLogs", "triples"), ("defenseLogs", "holds")):
+            stars = [
+                hit["stars"]
+                for hit in group.get(field) or []
+                if isinstance(hit, dict) and count(hit.get("stars")) in range(4)
+            ]
+            if stars:
+                successes = sum(x == 3 if role == "triples" else x < 3 for x in stars)
+                group_rates[role] = rate(successes, len(stars))
     return {
+        "groupRates": group_rates,
         "tier": (profile.get("leagueTier") or {}).get("name"),
         "modes": modes,
         "seasons": records,
@@ -118,7 +134,7 @@ async def ranked_report(client, cache, profile):
     async def read(path):
         try:
             return await fetch_with_cache(
-                client, cache, path, settings.coc_api_base + path
+                client, cache, path, settings.coc_api_base + path, recover_key=False
             )
         except (
             NotFoundError,
