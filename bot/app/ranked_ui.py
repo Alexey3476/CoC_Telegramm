@@ -1,0 +1,48 @@
+def ranked_lines(report):
+    """Plain text suitable for both Telegram interfaces."""
+    if not report:
+        return []
+    lines = [str(report.get("tier") or "Рейтинговые бои")]
+    for mode, metrics in report.get("modes", {}).items():
+        label = "Легенда" if mode == "legend" else "Турнир"
+        for key, title in (("triples", "тройки"), ("holds", "защиты без тройки")):
+            metric = metrics.get(key)
+            if metric:
+                lo, hi = metric["interval"]
+                lines.append(
+                    f"{label} · {title}: {metric['successes']}/{metric['trials']} (95%: {lo}–{hi}%)"
+                )
+    seasons = report.get("seasons") or []
+    if seasons:
+        last = seasons[0]
+        if last.get("place"):
+            lines.append(f"Последний сезон в истории: место {last['place']}")
+        if last.get("used") is not None and last.get("limit"):
+            lines.append(f"Атак в том сезоне: {last['used']} из {last['limit']}")
+    if report.get("groupTrophies") is not None:
+        lines.append(f"Кубки текущей группы: {report['groupTrophies']}")
+    if report.get("legendRank"):
+        lines.append(f"Место в текущем сезоне Legend: {report['legendRank']}")
+    if not report.get("modes"):
+        lines.append("Нет наблюдаемых рейтинговых боёв.")
+    for role, label in (("attack", "Атака"), ("defense", "Защита")):
+        comparison = report.get("war", {}).get(role, {})
+        delta = comparison.get("starsAbovePeers")
+        if delta is not None:
+            lines.append(
+                f"КВ · {label}: {delta:+.2f} ★ к среднему для той же пары TH ({comparison['matched']} первых ударов)"
+            )
+    return lines
+
+
+def ladder_line(days):
+    if not days:
+        return None
+    latest = days[-1]["tier"]
+    seen = sum(row["tier"] == latest for row in days)
+    prior = next((row for row in reversed(days) if row["tier"] != latest), None)
+    if prior:
+        return (
+            f"Смена лиги: {prior['tier']} → {latest}. В текущей: {seen} дн. наблюдений."
+        )
+    return f"{latest}: {seen} дн. наблюдений в этой лиге."

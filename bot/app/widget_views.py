@@ -164,7 +164,11 @@ async def view(route, owner, storage, group, fetch):
             days = route.get("days", 7)
             data = await fetch("/progress/" + quote(tag, safe=""), {"days": days})
             changes = data.get("changes") or {}
-            items = []
+            from app.ranked_ui import ranked_lines, ladder_line
+            items = [(line, None) for line in ranked_lines(data.get("ranked"))]
+            ladder = ladder_line(data.get("tierDays"))
+            if ladder:
+                items.insert(0, (ladder, None))
             for key, x in changes.items():
                 if isinstance(x, dict) and "delta" in x:
                     items.append((key, x))
@@ -173,9 +177,9 @@ async def view(route, owner, storage, group, fetch):
             for key, x in paginate(items, "Развитие", size=3):
                 d["r"].append(
                     [
-                        short(key),
+                        key if x is None else short(key),
                         "",
-                        short(x.get("delta") if isinstance(x, dict) else x),
+                        "" if x is None else short(x.get("delta") if isinstance(x, dict) else x),
                     ]
                 )
             d["f"] = (

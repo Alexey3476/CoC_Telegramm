@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -38,6 +39,7 @@ async def main():
                 "players": players,
                 "name": "ОченьДлинноеИмяИгрока",
                 "tag": "#P0",
+                "ranked": {"tier": "Legend III", "modes": {"ranked": {"holds": {"successes": 3, "trials": 8, "interval": [14, 69]}}}},
                 "participations": 52,
                 "attacks": 312,
                 "gold": 999999,
@@ -55,9 +57,9 @@ async def main():
             }
         )
         async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)
+            browser = await p.chromium.launch(headless=True, executable_path=os.getenv("CHROMIUM_PATH"))
             try:
-                for kind in ["players", "rating", "donations", "cwl", "strength", "strength_detail", "profile", "raid_history", "defense", "strength_help"]:
+                for kind in ["players", "rating", "donations", "cwl", "strength", "strength_detail", "profile", "raid_history", "defense", "strength_help", "progress"]:
                     raw, _ = await w.data({"s": kind, "p": 1, "page": 3, "tag": "#P0"}, 7, "a" * 12, 42)
                     for theme in ["light", "dark"]:
                         for width in [320, 390]:

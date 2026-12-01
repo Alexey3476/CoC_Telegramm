@@ -105,8 +105,11 @@ def rank(profiles):
             r["development"]
             for r in rows
             if r["townHallLevel"] == row["townHallLevel"]
+            and row["townHallLevel"] is not None
+            and all((v is None) == (r["components"][k] is None) for k,v in row["components"].items())
             and r["development"] is not None
         ]
+        row["peerCount"] = len(peers)
         value = row["development"]
         row["peerPercentile"] = (
             round(

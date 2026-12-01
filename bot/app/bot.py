@@ -1,3 +1,4 @@
+import random
 import asyncio
 import html
 import os
@@ -1843,7 +1844,7 @@ async def ai_reply_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             response = client.chat.completions.create(
                 model="mixtral-8x7b-32768",  # Free tier model
                 messages=[
-                    {"role": "system", "content": "You are a helpful Telegram bot assistant. Respond concisely in the same language as the user."},
+                    {"role": "system", "content": "Ты дежурный штаба клана. Ответь по делу одной-двумя фразами. Шути про игру и себя, не трави игроков и не выдумывай результаты. Respond concisely in the same language as the user."},
                     {"role": "user", "content": text}
                 ],
                 max_tokens=256,
@@ -1868,7 +1869,7 @@ async def ai_reply_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 body = {
                     "model": "gpt-3.5-turbo",
                     "messages": [
-                        {"role": "system", "content": "You are a helpful Telegram bot assistant. Respond concisely."},
+                        {"role": "system", "content": "Ты дежурный штаба клана. Ответь по делу одной-двумя фразами. Шути про игру и себя, не трави игроков и не выдумывай результаты. Respond concisely."},
                         {"role": "user", "content": text}
                     ],
                     "max_tokens": 256,
@@ -1886,7 +1887,14 @@ async def ai_reply_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     # Fallback
     logger.warning("ai_reply_handler: using fallback reply")
-    safe_reply = f"Я упомянут! Вы написали: {text[:400]}"
+    choices = ("Я тут. Пока вы спорили, строитель успел поспать два раза.",
+               "На связи. Если это опять про стенобоев, я уже вызвал адвоката.",
+               "Кто звал штаб? У меня тут важное дело: смотрю, как сохнет эликсир.")
+    if any(word in text.lower() for word in ("атак", "войн", "звезд", "звёзд")):
+        choices = ("За планом — в /war. За моральной поддержкой — ко мне. Я тоже боюсь нажимать «Атака».",
+                   "Совет штаба: сначала разведка. Фраза «а там была Тесла?!» потом звучит убедительнее.")
+    safe_reply = random.choice([line for line in choices if line != context.chat_data.get("last_quip")])
+    context.chat_data["last_quip"] = safe_reply
     await update.message.reply_text(safe_reply)
 
 
@@ -2176,7 +2184,7 @@ async def village_strength(update, context):
             text = f"{item.get('name')} · TH{item.get('townHallLevel')}\nИндекс: {item.get('accountStrength')}\nДоступность данных: {item.get('coverage')}%\nВклад TH: {item.get('thContribution')}"
             names = {"heroes": "Герои", "troops": "Войска", "spells": "Заклинания", "siege": "Осадные машины", "equipment": "Снаряжение"}
             text += "\nВклад категорий в баллы:\n" + "\n".join(f"{names[k]}: {v if v is not None else 'нет данных'}" for k,v in item['contributions'].items())
-            text += "\nПерцентиль среди равных TH: " + str(item.get('peerPercentile'))
+            text += "\nПерцентиль среди равных TH: " + str(item.get('peerPercentile') if item.get('peerPercentile') is not None else "—") + f" · сопоставимых аккаунтов: {item.get('peerCount', 0)}"
             text += "\nMaxLevel API не гарантирует максимум данной TH. Постройки не измеряются."
             keyboard = [[InlineKeyboardButton("← К списку", callback_data=f"village:list:{index//10}")]]
             keyboard.insert(0, [InlineKeyboardButton("Как считается", callback_data=f"village:help:{index}")])

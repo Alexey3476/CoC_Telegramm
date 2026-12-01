@@ -145,14 +145,14 @@ def progress_changes(data: dict) -> list[str]:
     translations = {"townHallLevel": "Ратуша", "expLevel": "Уровень опыта",
                     "bestTrophies": "Рекорд кубков", "warStars": "Звёзды КВ",
                     "clanCapitalContributions": "Вклад столицы",
-                    "attackWins": "Победы атак", "donations": "Донат за сезон"}
+                    "trophies": "Кубки", "defenseWins": "Победы защит", "attackWins": "Победы атак", "donations": "Донат за сезон"}
     lines = []
     changes = data.get("changes") or {}
     for key,label in translations.items():
         if key in changes:
             item = changes[key]
-            if key == "donations" and item["delta"] < 0:
-                lines.append("• Донат: сезонный сброс счётчика, не ухудшение прогресса")
+            if key in {"donations", "attackWins", "defenseWins"} and item["delta"] < 0:
+                lines.append(f"• {label}: сезонный сброс счётчика, не ухудшение прогресса")
             else:
                 lines.append(f"• {label}: {item['from']} → {item['to']} ({item['delta']:+g})")
     for key,label in (("heroes","Герои"),("heroEquipment","Снаряжение")):
@@ -165,6 +165,11 @@ def progress_text(data: dict, name: str, days: int, page: int = 0) -> str:
     period = "вся история" if days == 0 else f"{days} дней"
     lines = [f"📈 <b>Развитие {html.escape(str(name)[:50])}</b>",
              f"Период: {period} · Последний снимок: {data.get('snapshotDay') or '?'}"]
+    from app.ranked_ui import ranked_lines, ladder_line
+    ladder = ladder_line(data.get("tierDays"))
+    if ladder:
+        lines.append(html.escape(ladder))
+    lines.extend(html.escape(line) for line in ranked_lines(data.get("ranked")))
     if not data.get("historyAvailable"):
         lines.append("Пока только один календарный день наблюдений. Сравнение появится после второго.")
     else:
