@@ -84,3 +84,18 @@ def test_upgrade_from_050_keeps_primary_alts_cooldowns_and_private_wal_backup(tm
     assert repo.get_cooldowns(-1001, [1])[1].isoformat() == "2026-11-06T09:00:00"
     assert BindingsStorage(path).get_binding(-1001, 1).coc_player_tag == "#OLD"
     assert backup.read_bytes() == before
+
+
+def test_primary_reflects_token_verification_of_selected_account(tmp_path):
+    from dataclasses import replace
+
+    repo = BindingsStorage(str(tmp_path / "bindings.db"))
+    first = bind(1, "#MAIN")
+    repo.upsert_binding(first)
+    repo.upsert_binding(replace(first, token_verified=True))
+    repo.upsert_binding(first)
+    repo.upsert_binding(bind(1, "#ALT"))
+    assert repo.get_binding(-1001, 1).token_verified
+    assert repo.get_bindings_for_group(-1001)[0].token_verified
+    assert repo.set_primary_account(-1001, 1, "#ALT")
+    assert not repo.get_binding(-1001, 1).token_verified

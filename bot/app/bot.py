@@ -2236,7 +2236,7 @@ def register_handlers(application):
     application.add_handler(CommandHandler("war", war))
     application.add_handler(CommandHandler("nextwar", next_war_analysis))
     application.add_handler(CommandHandler("cwl", cwl))
-    application.add_handler(CommandHandler("cwlplan", planner.command))
+    application.add_handler(CommandHandler(["cwlplan", "strategy"], planner.command))
     application.add_handler(CommandHandler("cwlfix", planner.fix))
     application.add_handler(CommandHandler("cwlready", planner.ready))
     application.add_handler(CommandHandler("rating", clan_rating))

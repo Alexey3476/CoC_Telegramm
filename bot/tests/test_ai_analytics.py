@@ -223,15 +223,15 @@ def test_defense_leaderboard_respects_requested_th_and_reports_source_window():
         "completedWars": 3,
         "from": "a",
         "to": "b",
-        "defense": {
-            tag: {"defenseIndex": score, "equalTHAttacks": 2}
-            for tag, score in (("#AB", 35), ("#BB", 55))
-        },
+        # The account now has TH19 but defended at TH18 in the observed war.
+        "observedTH": 18,
+        "mode": "war",
+        "defense": {"#BB": {"defenseIndex": 55, "equalTHAttacks": 2}},
     }
-    result = ask(
-        "У кого лучше защита среди TH18?", AsyncMock(side_effect=[roster, data])
-    )
-    assert [row["tag"] for row in result.data["defense"]] == ["#AB"]
+    backend = AsyncMock(side_effect=[roster, data])
+    result = ask("У кого лучше защита среди TH18 в КВ?", backend)
+    assert backend.await_args.args == ("/analytics/battles?town_hall=18&mode=war",)
+    assert [row["tag"] for row in result.data["defense"]] == ["#BB"]
     assert (
         result.data["from"] == "a" and result.data["defense"][0]["equalTHAttacks"] == 2
     )
@@ -298,3 +298,26 @@ def test_bonus_candidates_exclude_archived_rating_fields_and_mismatched_season(
     result = ask("Кому медали?", backend, tags=("#BB",))
     assert [p["tag"] for p in result.data["candidates"]] == ["#AB"]
     assert "cwlHistory" not in result.data["candidates"][0]
+
+
+def test_attack_history_targets_resolved_roster_tag_and_requested_mode():
+    backend = AsyncMock(
+        side_effect=[ROSTER, {"recordedAttacks": 1, "recentAttacks": [{"stars": 2}]}]
+    )
+    result = ask("Покажи историю атак LEX в ЛВК", backend)
+    assert result.data["players"][0]["recentAttacks"] == [{"stars": 2}]
+    assert backend.await_args.args == ("/analytics/attacks/%23BB?mode=cwl",)
+
+
+def test_user_without_any_proven_account_avoids_fresh_clan_request(monkeypatch):
+    monkeypatch.setattr(settings, "coc_clan_tag", "#CLAN")
+    backend = AsyncMock()
+    assert ask("Кого кикнуть?", backend, tags=()).reply
+    backend.assert_not_awaited()
+
+
+def test_sensitive_intent_takes_priority_over_defense_ranking():
+    backend = AsyncMock()
+    result = ask("Кого кикнуть и у кого лучше защита?", backend, private=False)
+    assert result.sensitive and not result.data
+    backend.assert_not_awaited()

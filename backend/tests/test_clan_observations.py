@@ -61,3 +61,21 @@ def test_mode_and_th_filter_use_town_hall_at_the_battle():
     assert result["equalTHAttacks"]["#A"] == {"samples": 1, "averageStars": 1}
     assert result["defense"]["#A"]["defenseIndex"] == 66.7
     assert result["defense"]["#A"]["equalTHAttacks"] == 1
+
+
+def test_recent_attack_log_separates_modes_keeps_unknown_fields_and_limits_output():
+    from app.clan_observations import player_attack_log
+
+    own = {"tag": "#CLAN", "members": [{"tag": "#AB", "townhallLevel": 17,
+           "attacks": [{"defenderTag": "#DD", "stars": 2, "order": 1},
+                       {"defenderTag": "#EE", "order": 5}]}]}
+    enemy = {"tag": "#ENEMY", "members": [{"tag": "#DD", "townhallLevel": 18}]}
+    wars = [{"state": "warEnded", "opponent": own, "clan": enemy,
+             "_warKind": "cwl", "_seasonId": "s1", "endTime": str(i)} for i in range(10, 0, -1)]
+    wars.append({"state": "warEnded", "clan": own, "opponent": enemy, "_warKind": "war"})
+    observed = player_attack_log(SimpleNamespace(completed=lambda n: wars), "#CLAN", "#AB", "cwl")
+    assert observed["recordedAttacks"] == 20 and observed["warsWithPlayer"] == 10
+    assert len(observed["recentAttacks"]) == 12
+    first, second = observed["recentAttacks"][:2]
+    assert first["order"] == 5 and first["stars"] is None and first["defenderTH"] is None
+    assert second["stars"] == 2 and second["defenderTH"] == 18 and second["seasonId"] == "s1"

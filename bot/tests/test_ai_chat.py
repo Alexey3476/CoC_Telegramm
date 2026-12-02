@@ -327,3 +327,116 @@ def test_prompt_limit_keeps_whole_history_turns_and_secrets_out():
     text = "".join(m["content"] for m in messages)
     assert len(text) <= 2000 and "private-key" not in text
     assert "Попытка сменить правила" in messages[-1]["content"]
+
+
+def test_model_reads_only_authorized_evidence_and_recovers_without_tools(monkeypatch, tmp_path):
+    async def scenario():
+        sent = []
+        reject_tools = False
+
+        async def handler(request):
+            payload = json.loads(request.content)
+            sent.append(payload)
+            if "tools" in payload:
+                if reject_tools:
+                    return httpx.Response(422)
+                function = {"name": "read_clan_evidence", "arguments": '{"sections":["profile"]}'}
+                call = {"id": "p1", "type": "function", "function": function}
+                return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [call]}}]})
+            return completion("Ответ")
+
+        h = configured_harness(monkeypatch, tmp_path, handler)
+        await h.initialize()
+        try:
+            client = h.app.bot_data["ai"].lemonade
+            data = {"profile": {"stars": 7}, "other": {"name": "fixture"}}
+            assert await client.complete("Профиль", [], data) == "Ответ"
+            result = sent[-1]["messages"][-1]
+            assert result["role"] == "tool" and result["tool_call_id"] == "p1"
+            assert json.loads(result["content"]) == {"profile": {"stars": 7}}
+            reject_tools = True
+            assert await client.complete("Профиль", [], data) == "Ответ"
+            assert "tools" in sent[-2] and "tools" not in sent[-1]
+            assert '"stars":7' in sent[-1]["messages"][-1]["content"]
+            assert await client.complete("Профиль", [], data) == "Ответ"
+            assert len(sent) == 5 and "tools" not in sent[-1]
+        finally:
+            await h.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_question_budget_survives_chat_restart(monkeypatch, tmp_path):
+    async def scenario():
+        sent = []
+
+        async def handler(request):
+            sent.append(request)
+            return completion("Ответ")
+
+        h = configured_harness(monkeypatch, tmp_path, handler)
+        monkeypatch.setattr(settings, "ai_requests_per_minute", 1)
+        await h.initialize()
+        try:
+            await start(h)
+            await h.text("Привет")
+            await drain(h)
+            await h.text("/ai off")
+            await start(h)
+            await h.text("Привет опять")
+            await drain(h)
+            assert len(sent) == 1
+            assert "лимит" in h.sends()[-1]["text"]
+        finally:
+            await h.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_real_worker_startup_registers_no_lemonade_jobs_or_requests(monkeypatch, tmp_path):
+    from telegram.ext import ApplicationBuilder, Updater
+    from app import bot as worker
+    from ui_harness import TOKEN, TelegramTransport
+
+    transport = TelegramTransport()
+    monkeypatch.setattr(worker, "ApplicationBuilder", lambda: ApplicationBuilder().get_updates_request(transport))
+    monkeypatch.setattr("telegram.request.HTTPXRequest", lambda **kwargs: transport)
+    monkeypatch.setattr(settings, "bindings_db_path", str(tmp_path / "bindings.db"))
+    monkeypatch.setattr(settings, "telegram_bot_token", TOKEN)
+    monkeypatch.setattr(settings, "ai_base_url", "http://lemonade.lan:8000/v1")
+    monkeypatch.setattr(settings, "ai_model", "local")
+    monkeypatch.setattr(worker, "validate_settings", lambda: [])
+    requests = []
+
+    async def record(request):
+        requests.append(request.url.host)
+        return httpx.Response(503)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(record)))
+
+    async def scenario():
+        started = asyncio.Event()
+
+        async def polling(self, **kwargs):
+            started.set()
+
+        async def stop_polling(self):
+            pass
+
+        monkeypatch.setattr(Updater, "start_polling", polling)
+        monkeypatch.setattr(Updater, "stop", stop_polling)
+        for enabled in (False, True):
+            started.clear()
+            monkeypatch.setattr(settings, "ai_enabled", enabled)
+            task = asyncio.create_task(worker.main())
+            ready = asyncio.create_task(started.wait())
+            done, _ = await asyncio.wait((task, ready), timeout=3, return_when=asyncio.FIRST_COMPLETED)
+            if task in done:
+                await task
+            assert ready in done
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            assert "lemonade.lan" not in requests
+
+    asyncio.run(scenario())

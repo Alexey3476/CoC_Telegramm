@@ -37,7 +37,7 @@ class BindingsStorage:
         return conn
 
     def _backup_legacy_bindings(self) -> None:
-        destination = Path(self.db_path + ".pre-bindings-v1.bak")
+        destination = Path(f"{self.db_path}.pre-bindings-v1.bak")
         if destination.exists():
             return
         with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as handle:
@@ -229,10 +229,14 @@ class BindingsStorage:
             conn.commit()
             return c1.rowcount > 0 or c2.rowcount > 0
 
+    _primary_rows = """SELECT b.*, coalesce(a.token_verified, 0) AS token_verified FROM bindings b
+        LEFT JOIN linked_accounts a ON a.group_id=b.group_id AND a.telegram_user_id=b.telegram_user_id
+            AND a.coc_player_tag=b.coc_player_tag"""
+
     def get_binding(self, group_id: int, telegram_user_id: int) -> Binding | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM bindings WHERE group_id = ? AND telegram_user_id = ?",
+                self._primary_rows + " WHERE b.group_id=? AND b.telegram_user_id=?",
                 (group_id, telegram_user_id),
             ).fetchone()
         binding = self._row_to_binding(row)
@@ -247,7 +251,7 @@ class BindingsStorage:
     def get_bindings_for_group(self, group_id: int) -> list[Binding]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM bindings WHERE group_id = ?",
+                self._primary_rows + " WHERE b.group_id=?",
                 (group_id,),
             ).fetchall()
         bindings = [binding for row in rows if (binding := self._row_to_binding(row))]
