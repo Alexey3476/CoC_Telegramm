@@ -40,6 +40,8 @@ def summarize(profile, battles, history, group):
     hits = Counter()
     triples = Counter()
     for hit in battles.get("items") or []:
+        if not isinstance(hit, dict):
+            continue
         kind, attack, stars = (
             hit.get("battleType"),
             hit.get("attack"),
@@ -67,7 +69,7 @@ def summarize(profile, battles, history, group):
         (
             s
             for s in history.get("items") or []
-            if count(s.get("leagueSeasonId")) is not None
+            if isinstance(s, dict) and count(s.get("leagueSeasonId")) is not None
         ),
         key=lambda s: s["leagueSeasonId"],
         reverse=True,
@@ -92,7 +94,7 @@ def summarize(profile, battles, history, group):
             }
         )
     roster = group.get("members") or []
-    member = next((m for m in roster if m.get("playerTag") == profile["tag"]), {})
+    member = next((m for m in roster if isinstance(m, dict) and m.get("playerTag") == profile["tag"]), {})
     group_rates = {}
     if member:
         for field, role in (("attackLogs", "triples"), ("defenseLogs", "holds")):
@@ -133,9 +135,13 @@ async def ranked_report(client, cache, profile):
 
     async def read(path):
         try:
-            return await fetch_with_cache(
-                client, cache, path, settings.coc_api_base + path, recover_key=False
-            )
+            # A slow optional source must leave time for the seven-second widget request.
+            async with asyncio.timeout(2):
+                payload = await fetch_with_cache(
+                    client, cache, path, settings.coc_api_base + path, recover_key=False
+                )
+            field = "members" if path.startswith("/leaguegroup/") else "items"
+            return payload if isinstance(payload, dict) and isinstance(payload.get(field), list) else None
         except (
             NotFoundError,
             ForbiddenError,
@@ -143,6 +149,7 @@ async def ranked_report(client, cache, profile):
             UnauthorizedError,
             TimeoutError,
             RuntimeError,
+            ValueError,
         ):
             return None
 

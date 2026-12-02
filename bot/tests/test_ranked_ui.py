@@ -12,3 +12,9 @@ def test_season_activity_only_compares_known_budgets_in_same_tier():
     assert ladder_line([{"tier": "Legend III"}, {"tier": "Legend II"}]).startswith(
         "Смена лиги: Legend III → Legend II"
     )
+
+
+def test_unavailable_battlelog_and_inconsistent_season_budget():
+    lines = ranked_lines({"available": {"battles": False}, "seasons": [{"used": 12, "limit": 8}]})
+    assert any("недоступен" in line for line in lines)
+    assert not any("12 из 8" in line for line in lines)

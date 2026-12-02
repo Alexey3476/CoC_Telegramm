@@ -61,6 +61,8 @@ class ProgressStore:
     def seasons(self, tag, observed):
         """Keep the last 52 observed tournaments per player across restarts."""
         with sqlite3.connect(self.path, timeout=10) as conn:
+            if observed:
+                conn.execute("BEGIN IMMEDIATE")
             for item in observed:
                 prior = conn.execute("SELECT data FROM ranked_seasons WHERE tag=? AND season=?",
                                      (tag, item["id"])).fetchone()
@@ -68,7 +70,8 @@ class ProgressStore:
                 record.update({k:v for k,v in item.items() if v is not None})
                 conn.execute("INSERT OR REPLACE INTO ranked_seasons VALUES (?,?,?)",
                              (tag, item["id"], json.dumps(record)))
-            conn.execute("""DELETE FROM ranked_seasons WHERE tag=? AND season NOT IN
+            if observed:
+                conn.execute("""DELETE FROM ranked_seasons WHERE tag=? AND season NOT IN
                 (SELECT season FROM ranked_seasons WHERE tag=? ORDER BY season DESC LIMIT 52)""", (tag,tag))
             return [json.loads(row[0]) for row in conn.execute(
                 "SELECT data FROM ranked_seasons WHERE tag=? ORDER BY season DESC", (tag,))]
@@ -102,7 +105,7 @@ class ProgressStore:
             raise ValueError("days must be 0, 7 or 30")
         now = now or datetime.now(timezone.utc)
         from datetime import timedelta
-        since = (now - timedelta(days=days)).date().isoformat() if days else None
+        since = (now - timedelta(days=days - 1)).date().isoformat() if days else None
         with sqlite3.connect(self.path, timeout=10) as conn:
             if since:
                 rows = conn.execute(

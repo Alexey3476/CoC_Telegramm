@@ -51,6 +51,7 @@ def test_first_hits_and_leave_player_out():
 
     war = {
         "state": "warEnded",
+        "_warKind": "cwl",
         "clan": {"members": [member("p", 16), member("q", 16), member("r", 15)]},
         "opponent": {
             "members": [
@@ -60,8 +61,13 @@ def test_first_hits_and_leave_player_out():
         },
     }
     result = matchup_report([war], "p")
-    assert result["defense"] == {"observed": 1, "matched": 1, "starsAbovePeers": 1}
+    assert result["defense"] == {"observed": 1, "matched": 1, "peerHits": 1, "starsAbovePeers": 1}
     assert result["attack"]["starsAbovePeers"] is None
+    del war["_warKind"]
+    assert matchup_report([war], "p")["defense"]["matched"] == 0
+    war["_warTag"] = "#CWL"
+    del war["opponent"]["members"][0]["attacks"][0]["order"]
+    assert matchup_report([war], "p")["defense"]["matched"] == 0
 
 
 def test_season_replay_partial_and_restart(tmp_path):
@@ -126,3 +132,10 @@ def test_ranked_sources_cached_and_independent():
             assert paths.count("/v1/players/#P0/leaguehistory") == 1
 
     asyncio.run(run())
+
+
+def test_invalid_progress_window_is_rejected_before_upstream_calls():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    assert TestClient(app).get("/progress/%23P0?days=8").status_code == 422

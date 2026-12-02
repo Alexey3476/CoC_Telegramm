@@ -5,7 +5,7 @@ def profile(th=15, level=5):
     return {
         "tag": "#A",
         "townHallLevel": th,
-        "heroes": [{"level": level, "maxLevel": 10}],
+        "heroes": [{"name": "King", "level": level, "maxLevel": 10}],
         "troops": [{"name": "Barbarian", "level": level, "maxLevel": 10}],
     }
 
@@ -44,3 +44,11 @@ def test_army_can_outdevelop_higher_th_and_mixed_is_unordered():
     mixed["heroes"][0]["level"] = 2
     measured = {row["tag"]: row for row in rank([low, high, mixed])}
     assert measured["#A"]["armyComparison"] == {"ahead": 1, "behind": 0, "mixed": 1, "tied": 0}
+
+
+def test_new_unlock_cannot_make_other_army_dominate():
+    early, upgraded = profile(level=10), profile(level=10)
+    upgraded["troops"].append({"name": "Archer", "level": 1, "maxLevel": 10})
+    for row in rank([early, upgraded]):
+        assert not sum(row["armyComparison"].values())
+        assert row["peerPercentile"] is None

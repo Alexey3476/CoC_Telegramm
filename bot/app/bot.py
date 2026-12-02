@@ -1891,7 +1891,9 @@ async def ai_reply_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                "На связи. Если это опять про стенобоев, я уже вызвал адвоката.",
                "Кто звал штаб? У меня тут важное дело: смотрю, как сохнет эликсир.")
     if any(word in text.lower() for word in ("атак", "войн", "звезд", "звёзд")):
-        choices = ("За планом — в /war. За моральной поддержкой — ко мне. Я тоже боюсь нажимать «Атака».",
+        choices = ("На разведке: «Заход сверху». В бою телефон повернули. Всё, у нас новый план.",
+                   "В /war видно, что осталось добить. Уговорить королеву свернуть с забора там пока нельзя.",
+                   "«Да там одна хижина осталась». Самая дорогая фраза за десять секунд до конца.",
                    "Совет штаба: сначала разведка. Фраза «а там была Тесла?!» потом звучит убедительнее.")
     safe_reply = random.choice([line for line in choices if line != context.chat_data.get("last_quip")])
     context.chat_data["last_quip"] = safe_reply
@@ -2202,7 +2204,7 @@ async def village_strength(update, context):
             if arrows:
                 keyboard.append(arrows)
         keyboard.append([InlineKeyboardButton("Рейтинги", callback_data="menu_ratings")])
-        await send_or_edit_message(update, text, reply_markup=InlineKeyboardMarkup(keyboard))
+        await send_or_edit_message(update, text, parse_mode=None, reply_markup=InlineKeyboardMarkup(keyboard))
     except (httpx.HTTPError, ValueError):
         await send_or_edit_message(update, "Рейтинг силы временно недоступен. Повторите /strength.", reply_markup=back_buttons("menu_ratings"))
 

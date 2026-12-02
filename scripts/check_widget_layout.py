@@ -97,6 +97,10 @@ async def main():
                             height = await page.locator("body").evaluate(
                                 "e=>e.getBoundingClientRect().height"
                             )
+                            if kind == "progress":
+                                notes = page.locator("#rows .note")
+                                assert await notes.count() > 0
+                                assert await notes.evaluate_all("nodes => nodes.every(n => n.scrollWidth <= n.clientWidth)")
                             assert height <= 600, (kind, theme, width, height)
                             assert await page.evaluate(
                                 "document.documentElement.scrollWidth <= innerWidth"

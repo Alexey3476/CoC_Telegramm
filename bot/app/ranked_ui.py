@@ -22,7 +22,7 @@ def ranked_lines(report):
         last = seasons[0]
         if last.get("place"):
             lines.append(f"Последний сезон в истории: место {last['place']}")
-        if last.get("used") is not None and last.get("limit"):
+        if last.get("limit") and last.get("used") is not None and 0 <= last["used"] <= last["limit"]:
             lines.append(f"Атак в том сезоне: {last['used']} из {last['limit']}")
         comparable = [
             s
@@ -45,13 +45,16 @@ def ranked_lines(report):
     if report.get("legendRank"):
         lines.append(f"Место в текущем сезоне Legend: {report['legendRank']}")
     if not modes:
-        lines.append("Нет наблюдаемых рейтинговых боёв.")
+        if report.get("available", {}).get("battles") is False:
+            lines.append("Журнал боёв сейчас недоступен.")
+        else:
+            lines.append("Нет наблюдаемых рейтинговых боёв.")
     for role, label in (("attack", "Атака"), ("defense", "Защита")):
         comparison = report.get("war", {}).get(role, {})
         delta = comparison.get("starsAbovePeers")
         if delta is not None:
             lines.append(
-                f"КВ · {label}: {delta:+.2f} ★ к среднему для той же пары TH ({comparison['matched']} первых ударов)"
+                f"КВ · {label}: {delta:+.1f} ★ к среднему при тех же TH. Первых ударов: {comparison['matched']}, в сравнении: {comparison['peerHits']}"
             )
     return lines
 

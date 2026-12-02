@@ -24,3 +24,13 @@ def test_timeline_per_tag_and_different_windows(tmp_path):
     assert all_time["changes"]["townHallLevel"]["delta"]==2
     assert not store.timeline("#B",days=30,now=times[-1])["historyAvailable"]
     assert store.timeline("#A",days=7,now=times[-1])["snapshotCount"]==1
+
+
+def test_seven_day_window_includes_today_and_six_preceding_dates(tmp_path):
+    store = ProgressStore(str(tmp_path / "days.sqlite"))
+    for day in range(1, 9):
+        store.record({"tag": "#P0", "leagueTier": {"name": "Legend III"}},
+                     datetime(2026, 11, day, tzinfo=timezone.utc))
+    report = store.timeline("#P0", days=7, now=datetime(2026, 11, 8, tzinfo=timezone.utc))
+    assert len(report["tierDays"]) == report["snapshotCount"] == 7
+    assert report["comparisonDay"] == "2026-11-02"

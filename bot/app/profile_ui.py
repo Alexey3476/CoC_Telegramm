@@ -164,7 +164,7 @@ def progress_changes(data: dict) -> list[str]:
 def progress_text(data: dict, name: str, days: int, page: int = 0) -> str:
     period = "вся история" if days == 0 else f"{days} дней"
     lines = [f"📈 <b>Развитие {html.escape(str(name)[:50])}</b>",
-             f"Период: {period} · Последний снимок: {data.get('snapshotDay') or '?'}"]
+             f"Снимки: {period} · Последний снимок: {data.get('snapshotDay') or '?'}"]
     from app.ranked_ui import ranked_lines, ladder_line
     ladder = ladder_line(data.get("tierDays"))
     if ladder:

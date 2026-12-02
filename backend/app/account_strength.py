@@ -21,10 +21,11 @@ WEIGHTS = {
 }
 
 
-def component(items):
+def _measure_component(items):
     if not isinstance(items, list):
-        return None
+        return None, []
     ratios = []
+    roster = []
     for item in items:
         if not isinstance(item, dict) or item.get("village", "home") != "home":
             continue
@@ -38,10 +39,11 @@ def component(items):
             and 0 <= level <= maximum
         ):
             ratios.append(level / maximum)
-    return sum(ratios) / len(ratios) if ratios else None
+            roster.append((item.get("name"), maximum))
+    return (math.fsum(ratios) / len(ratios), roster) if ratios else (None, [])
 
 
-def evaluate(profile):
+def _measure(profile):
     troops = profile.get("troops")
     army = (
         [
@@ -66,7 +68,12 @@ def evaluate(profile):
         "siege": siege,
         "equipment": profile.get("heroEquipment"),
     }
-    values = {k: component(v) for k, v in groups.items()}
+    measured = {k: _measure_component(v) for k, v in groups.items()}
+    values = {k: value for k, (value, _) in measured.items()}
+    # A missing unit can raise the category mean (e.g. a newly unlocked level-1 troop).
+    # Compare ratios only when they use the same named units and level ceilings.
+    comparable = all(isinstance(name, str) and name for _, roster in measured.values() for name, _ in roster)
+    signature = tuple(tuple(sorted(roster)) for _, roster in measured.values()) if comparable else None
     coverage = sum(WEIGHTS[k] for k, v in values.items() if v is not None)
     development = (
         sum(WEIGHTS[k] * v for k, v in values.items() if v is not None) / coverage
@@ -95,18 +102,23 @@ def evaluate(profile):
         "thContribution": base,
         "formulaVersion": 1,
         "maximaScope": "API maxLevel; not guaranteed to be the maximum for this TH",
-    }
+    }, signature
+
+
+def evaluate(profile):
+    return _measure(profile)[0]
 
 
 def rank(profiles):
-    rows = [evaluate(p) for p in profiles]
-    for row in rows:
+    measured = [_measure(p) for p in profiles]
+    rows = [row for row, _ in measured]
+    for row, signature in measured:
         # Across TH levels compare all observed development dimensions directly.
         # A mixed pair has no defensible ordering without assigning weights.
         known = {k for k, v in row["components"].items() if v is not None}
         ahead = behind = mixed = tied = 0
-        for other in rows:
-            if other is row or not known or known != {k for k,v in other["components"].items() if v is not None}:
+        for other, other_signature in measured:
+            if other is row or not known or signature is None or signature != other_signature:
                 continue
             differences = [row["components"][k] - other["components"][k] for k in known]
             if min(differences) >= 0 and max(differences) > 0:
@@ -120,10 +132,10 @@ def rank(profiles):
         row["armyComparison"] = {"ahead": ahead, "behind": behind, "mixed": mixed, "tied": tied}
         peers = [
             r["development"]
-            for r in rows
+            for r, other_signature in measured
             if r["townHallLevel"] == row["townHallLevel"]
             and row["townHallLevel"] is not None
-            and all((v is None) == (r["components"][k] is None) for k,v in row["components"].items())
+            and signature is not None and signature == other_signature
             and r["development"] is not None
         ]
         row["peerCount"] = len(peers)

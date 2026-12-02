@@ -321,6 +321,8 @@ async def cwl(request: Request):
 
 @app.get("/progress/{tag}")
 async def progress(tag: str, request: Request, days: int = 7):
+    if days not in {0, 7, 30}:
+        raise HTTPException(status_code=422, detail="days must be 0, 7 or 30")
     try:
         profile = await get_player(get_http_client(request), get_redis(request), tag)
         request.app.state.progress.record(profile)
