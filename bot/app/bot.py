@@ -25,6 +25,7 @@ from telegram.ext import (
 from telegram.error import TelegramError
 
 from app.sessions import SessionContext, SessionUpdateProcessor
+from app.clubhouse import local_reply, topic_for
 from app.clan_access import ClanAccess
 from app.widgets import Widgets, dispatch_widget, record, report_open_failure
 from app.backend_client import build_url, fetch_json
@@ -997,6 +998,7 @@ async def account_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await send_or_edit_message(update, "Привязка уже удалена или принадлежит другому пользователю.")
     elif action == "progress":
         context.user_data["progress_page"] = 0
+        context.user_data["progress_view"] = "summary"
         context.user_data["progress_index"] = index
         await show_owned_progress(update, context)
 
@@ -1605,7 +1607,7 @@ async def war_result_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         try:
             await context.bot.send_message(
                 chat_id=settings.clan_group_id,
-                text=format_result(war, settings.coc_clan_tag),
+                text=format_result(war, settings.coc_clan_tag, memory=context.application.bot_data.setdefault("war_quips", {})),
                 parse_mode=ParseMode.HTML, disable_web_page_preview=True,
                 )
         except Exception:
@@ -1792,102 +1794,55 @@ async def clan_games(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def ai_reply_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Reply with AI-generated text when bot is mentioned or replied-to using Groq API or fallback."""
+    """Answer addressed group messages using live commands, local dialogue or optional providers."""
     if not update.message or not update.message.text or ensure_private_chat(update):
         return
 
     text = update.message.text
 
-    # Detect if bot is mentioned
-    bot_username = None
-    try:
-        bot_username = (context.bot.username or "").lower()
-        logger.debug(f"ai_reply_handler: bot username = {bot_username}")
-    except Exception as e:
-        logger.debug(f"ai_reply_handler: failed to get bot username: {e}")
-        bot_username = os.getenv("BOT_USERNAME", "").lower()
-
-    mentioned = False
-    if bot_username and f"@{bot_username}" in (text or "").lower():
-        mentioned = True
-        logger.info("ai_reply_handler: bot mentioned directly in text")
-
-    # Check if replying to bot's message
-    if not mentioned and update.message.reply_to_message:
-        try:
-            replied_to_bot = (
-                update.message.reply_to_message.from_user and
-                update.message.reply_to_message.from_user.id == context.bot.id
-            )
-            if replied_to_bot:
-                mentioned = True
-                logger.info("ai_reply_handler: replying to bot message")
-        except Exception as e:
-            logger.debug(f"ai_reply_handler: error checking reply: {e}")
-
-    if not mentioned:
-        logger.debug("ai_reply_handler: bot not mentioned, returning")
+    username = context.bot.username or os.getenv("BOT_USERNAME", "")
+    mention = re.search(rf"(?<!\w)@{re.escape(username)}(?!\w)", text, re.IGNORECASE) if username else None
+    parent = update.message.reply_to_message
+    if not mention and not (parent and parent.from_user and parent.from_user.id == context.bot.id):
         return
+    question = (text[:mention.start()] + text[mention.end():] if mention else text).strip()
+    topic = topic_for(question)
+    # Factual scoreboard questions use the same live backend as /war.
+    if (update.effective_chat.id == settings.clan_group_id and topic in {"war", "general", "cwl"}
+            and re.search(r"\b(?:какой сч[её]т|что по сч[её]ту|кто вед[её]т|мы (?:выигрываем|вед[её]м))\b", question, re.I)):
+        if topic == "cwl":
+            await cwl(update, context)
+        else:
+            await war(update, context)
+        return
+    reply = None
+    if topic == "general" and question:
+        reply = await generated_clubhouse_reply(question)
+    await update.message.reply_text(reply or local_reply(topic, context.chat_data))
 
-    logger.info("AI reply requested in chat %s", update.effective_chat.id if update.effective_chat else "?")
 
-    # Try Groq API (free, fast)
-    groq_key = os.getenv("GROQ_API_KEY")
-    if groq_key:
-        logger.info("ai_reply_handler: attempting Groq API")
+async def generated_clubhouse_reply(question):
+    prompt = ("Ты дежурный штаба клана Clash of Clans. Отвечай по делу, на языке собеседника, "
+              "в одной-двух фразах. Сарказм и редкое крепкое слово уместны про игру и про себя. "
+              "Не унижай людей. У тебя нет доступа к счёту, составу или персональной статистике.")
+    providers = (("GROQ_API_KEY", "https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile"),
+                 ("OPENAI_API_KEY", "https://api.openai.com/v1/chat/completions", "gpt-4o-mini"))
+    for variable, url, model in providers:
+        key = os.getenv(variable)
+        if not key:
+            continue
         try:
-            from groq import Groq
-            client = Groq(api_key=groq_key)
-
-            # Use the fastest free model available
-            response = client.chat.completions.create(
-                model="mixtral-8x7b-32768",  # Free tier model
-                messages=[
-                    {"role": "system", "content": "You are a helpful Telegram bot assistant. Respond concisely in the same language as the user."},
-                    {"role": "user", "content": text}
-                ],
-                max_tokens=256,
-                temperature=0.7,
-            )
-
-            reply = response.choices[0].message.content.strip()
-            if reply:
-                logger.info(f"ai_reply_handler: Groq reply: {reply[:100]}")
-                await update.message.reply_text(reply)
-                return
-        except Exception as exc:
-            logger.warning(f"ai_reply_handler: Groq failed: {exc}")
-
-    # Try OpenAI if key is set
-    openai_key = os.getenv("OPENAI_API_KEY")
-    if openai_key:
-        logger.info("ai_reply_handler: attempting OpenAI")
-        try:
-            async with httpx.AsyncClient(timeout=settings.request_timeout_seconds) as client:
-                headers = {"Authorization": f"Bearer {openai_key}", "Content-Type": "application/json"}
-                body = {
-                    "model": "gpt-3.5-turbo",
-                    "messages": [
-                        {"role": "system", "content": "You are a helpful Telegram bot assistant. Respond concisely."},
-                        {"role": "user", "content": text}
-                    ],
-                    "max_tokens": 256,
-                }
-                resp = await client.post("https://api.openai.com/v1/chat/completions", json=body, headers=headers)
-                resp.raise_for_status()
-                data = resp.json()
-                reply = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-                if reply:
-                    logger.info(f"ai_reply_handler: OpenAI reply: {reply[:100]}")
-                    await update.message.reply_text(reply)
-                    return
-        except Exception as exc:
-            logger.warning(f"ai_reply_handler: OpenAI failed: {exc}")
-
-    # Fallback
-    logger.warning("ai_reply_handler: using fallback reply")
-    safe_reply = f"Я упомянут! Вы написали: {text[:400]}"
-    await update.message.reply_text(safe_reply)
+            async with httpx.AsyncClient(timeout=min(8, settings.request_timeout_seconds)) as client:
+                response = await client.post(url, headers={"Authorization": f"Bearer {key}"},
+                    json={"model": model, "messages": [{"role":"system","content":prompt},
+                          {"role":"user","content":question}], "max_tokens":160})
+                response.raise_for_status()
+                reply = response.json()["choices"][0]["message"]["content"]
+                if isinstance(reply, str) and reply.strip():
+                    return reply.strip()[:1200]
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError) as exc:
+            logger.info("Clubhouse provider %s unavailable (%s)", model, type(exc).__name__)
+    return None
 
 
 async def show_owned_progress(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1916,12 +1871,13 @@ async def show_owned_progress(update: Update, context: ContextTypes.DEFAULT_TYPE
             )
             response.raise_for_status()
             data = response.json()
+        details = context.user_data.get("progress_view") == "details"
         count = len(progress_changes(data))
         page = page_index(context.user_data.get("progress_page",0),count,15)
         await send_or_edit_message(
             update,
-            progress_text(data, player.get("name") or player["tag"], days, page),
-            parse_mode=ParseMode.HTML, reply_markup=progress_keyboard(profiles,idx,days,page,max(1,(count+14)//15)),
+            progress_text(data, player.get("name") or player["tag"], days, page, details=details),
+            parse_mode=ParseMode.HTML, reply_markup=progress_keyboard(profiles,idx,days,page,max(1,(count+14)//15),details=details),
         )
     except (httpx.HTTPStatusError, httpx.RequestError):
         await send_or_edit_message(update, "Сейчас не удалось получить историю. Попробуй позднее.")
@@ -1930,6 +1886,7 @@ async def show_owned_progress(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def progress(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_user:
         return
+    context.user_data["progress_view"] = "summary"
     if context.args and context.args[0].lower() in {"7","30","all"}:
         context.user_data["progress_days"] = 0 if context.args[0].lower() == "all" else int(context.args[0])
     await show_owned_progress(update, context)
@@ -1940,7 +1897,9 @@ async def growth_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
     await acknowledge(update)
     _,kind,value = callback_data(update).split(":")
-    if kind == "page":
+    if kind == "view" and value in {"summary", "details"}:
+        context.user_data["progress_view"] = value
+    elif kind == "page":
         context.user_data["progress_page"] = int(value)
     else:
         days = int(value)
@@ -2176,7 +2135,9 @@ async def village_strength(update, context):
             text = f"{item.get('name')} · TH{item.get('townHallLevel')}\nИндекс: {item.get('accountStrength')}\nДоступность данных: {item.get('coverage')}%\nВклад TH: {item.get('thContribution')}"
             names = {"heroes": "Герои", "troops": "Войска", "spells": "Заклинания", "siege": "Осадные машины", "equipment": "Снаряжение"}
             text += "\nВклад категорий в баллы:\n" + "\n".join(f"{names[k]}: {v if v is not None else 'нет данных'}" for k,v in item['contributions'].items())
-            text += "\nПерцентиль среди равных TH: " + str(item.get('peerPercentile'))
+            text += "\nПерцентиль среди равных TH: " + str(item.get('peerPercentile') if item.get('peerPercentile') is not None else "—") + f" · сопоставимых аккаунтов: {item.get('peerCount', 0)}"
+            from app.strength_help import army_comparison
+            text += "\n" + army_comparison(item)
             text += "\nMaxLevel API не гарантирует максимум данной TH. Постройки не измеряются."
             keyboard = [[InlineKeyboardButton("← К списку", callback_data=f"village:list:{index//10}")]]
             keyboard.insert(0, [InlineKeyboardButton("Как считается", callback_data=f"village:help:{index}")])
@@ -2192,7 +2153,7 @@ async def village_strength(update, context):
             if arrows:
                 keyboard.append(arrows)
         keyboard.append([InlineKeyboardButton("Рейтинги", callback_data="menu_ratings")])
-        await send_or_edit_message(update, text, reply_markup=InlineKeyboardMarkup(keyboard))
+        await send_or_edit_message(update, text, parse_mode=None, reply_markup=InlineKeyboardMarkup(keyboard))
     except (httpx.HTTPError, ValueError):
         await send_or_edit_message(update, "Рейтинг силы временно недоступен. Повторите /strength.", reply_markup=back_buttons("menu_ratings"))
 
@@ -2207,7 +2168,7 @@ def callback_routes(context):
         (r'acct:(list|view|primary|delete|confirm|progress):[0-9]+|acct:(heroes|equipment):[0-9]+:[0-9]+', account_callback),
         (r'inspect:view:0|inspect:(heroes|equipment):0:[0-9]+', inspect_callback),
         (r'warpage:[0-9]+', warpage_callback),
-        (r'growth:days:(0|7|30)|growth:page:[0-9]+', growth_callback),
+        (r'growth:days:(0|7|30)|growth:page:[0-9]+|growth:view:(summary|details)', growth_callback),
         (r'staff:(promotion|kick|bonus)', staff_callback),
         (r'lineup:(main|bench|ranking|filters|size|teamsize|details|about|player|refresh|inactive|optout|needs_review|cwl_review|twinks|kick|promotion|bonus|weights):[0-9]+|lineup:mode:(war|cwl)', lineup_callback),
         (r'poll:(done|time|add|remove|publish|cancel|duration:[0-9]+)', context.application.bot_data['polls'].callback),

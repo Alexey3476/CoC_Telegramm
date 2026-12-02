@@ -6,11 +6,14 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-FIELDS = ("townHallLevel", "expLevel", "bestTrophies", "warStars", "clanCapitalContributions", "attackWins", "donations")
+FIELDS = ("townHallLevel", "expLevel", "bestTrophies", "trophies", "defenseWins", "warStars", "clanCapitalContributions", "attackWins", "donations")
 
 
 def compact_profile(profile: dict) -> dict:
     payload = {key: profile[key] for key in FIELDS if isinstance(profile.get(key), (int, float))}
+    tier = (profile.get("leagueTier") or {}).get("name")
+    if isinstance(tier, str) and tier:
+        payload["leagueTierName"] = tier
     for field in ("heroes", "heroEquipment"):
         payload[field] = {
             str(item["name"]): int(item["level"])
@@ -51,6 +54,28 @@ class ProgressStore:
             )""")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_player_snapshots_tag_day ON player_snapshots(tag,day)")
 
+            conn.execute("""CREATE TABLE IF NOT EXISTS ranked_seasons(
+                tag TEXT NOT NULL, season INTEGER NOT NULL, data TEXT NOT NULL,
+                PRIMARY KEY(tag, season))""")
+
+    def seasons(self, tag, observed):
+        """Keep the last 52 observed tournaments per player across restarts."""
+        with sqlite3.connect(self.path, timeout=10) as conn:
+            if observed:
+                conn.execute("BEGIN IMMEDIATE")
+            for item in observed:
+                prior = conn.execute("SELECT data FROM ranked_seasons WHERE tag=? AND season=?",
+                                     (tag, item["id"])).fetchone()
+                record = json.loads(prior[0]) if prior else {}
+                record.update({k:v for k,v in item.items() if v is not None})
+                conn.execute("INSERT OR REPLACE INTO ranked_seasons VALUES (?,?,?)",
+                             (tag, item["id"], json.dumps(record)))
+            if observed:
+                conn.execute("""DELETE FROM ranked_seasons WHERE tag=? AND season NOT IN
+                (SELECT season FROM ranked_seasons WHERE tag=? ORDER BY season DESC LIMIT 52)""", (tag,tag))
+            return [json.loads(row[0]) for row in conn.execute(
+                "SELECT data FROM ranked_seasons WHERE tag=? ORDER BY season DESC", (tag,))]
+
     def record(self, profile: dict, now: datetime | None = None) -> dict:
         tag = profile.get("tag")
         if not isinstance(tag, str) or not tag.startswith("#"):
@@ -80,7 +105,7 @@ class ProgressStore:
             raise ValueError("days must be 0, 7 or 30")
         now = now or datetime.now(timezone.utc)
         from datetime import timedelta
-        since = (now - timedelta(days=days)).date().isoformat() if days else None
+        since = (now - timedelta(days=days - 1)).date().isoformat() if days else None
         with sqlite3.connect(self.path, timeout=10) as conn:
             if since:
                 rows = conn.execute(
@@ -95,6 +120,8 @@ class ProgressStore:
         before = series[0]["metrics"] if len(series) > 1 else None
         latest = series[-1]["metrics"] if series else {}
         result = compare(before, latest)
-        return {"tag": tag, "snapshotDay": series[-1]["day"] if series else None,
+        tier_days = [{"day": r["day"], "tier": r["metrics"]["leagueTierName"]} for r in series
+                     if r["metrics"].get("leagueTierName")]
+        return {"tierDays": tier_days, "tag": tag, "snapshotDay": series[-1]["day"] if series else None,
                 "comparisonDay": series[0]["day"] if len(series) > 1 else None,
                 "snapshotCount": len(series), "series": series, **result}

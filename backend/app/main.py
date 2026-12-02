@@ -34,6 +34,8 @@ from app.settings import settings, validate_settings
 from app.war_history import WarHistory, completed_for_clan
 from app.hall import hall_of_fame
 from app.progress import ProgressStore
+from app.ranked import ranked_report
+from app.matchups import matchup_report
 from app.selection import SelectionStore
 from app.account_strength import rank as rank_accounts
 from app.key_manager import KeyManager
@@ -319,10 +321,16 @@ async def cwl(request: Request):
 
 @app.get("/progress/{tag}")
 async def progress(tag: str, request: Request, days: int = 7):
+    if days not in {0, 7, 30}:
+        raise HTTPException(status_code=422, detail="days must be 0, 7 or 30")
     try:
         profile = await get_player(get_http_client(request), get_redis(request), tag)
         request.app.state.progress.record(profile)
-        return {**request.app.state.progress.timeline(profile["tag"], days=days), "name": profile.get("name")}
+        ranked = await ranked_report(get_http_client(request), get_redis(request), profile)
+        ranked["seasons"] = await asyncio.to_thread(request.app.state.progress.seasons, profile["tag"], ranked["seasons"])
+        wars = await asyncio.to_thread(request.app.state.history.completed, 100)
+        ranked["war"] = await asyncio.to_thread(matchup_report, wars, profile["tag"])
+        return {**request.app.state.progress.timeline(profile["tag"], days=days), "ranked": ranked, "name": profile.get("name")}
     except InvalidTagError as exc:
         raise HTTPException(status_code=400, detail="Invalid player tag") from exc
     except NotFoundError as exc:

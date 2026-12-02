@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -26,6 +27,7 @@ async def main():
                 "donations": 123456,
                 "accountStrength": 188.99,
                 "coverage": 100,
+                "armyComparison": {"ahead": 21, "behind": 10, "tied": 1, "mixed": 7},
                 "thContribution": 180,
                 "contributions": {"heroes": 2.7, "troops": 2.7, "spells": 1.35, "siege": .9, "equipment": 1.35},
             }
@@ -38,6 +40,9 @@ async def main():
                 "players": players,
                 "name": "ОченьДлинноеИмяИгрока",
                 "tag": "#P0",
+                "ranked": {"tier": "Legend III", "modes": {"ranked": {"holds": {"successes": 3, "trials": 8, "interval": [14, 69]}}},
+                           "war": {"defense": {"matched": 84, "peerHits": 1120, "starsAbovePeers": 0.25,
+                                               "validation": {"hits": 80, "wars": 40, "matchupMAE": 0.45, "formatMAE": 0.60}}}},
                 "participations": 52,
                 "attacks": 312,
                 "gold": 999999,
@@ -55,10 +60,10 @@ async def main():
             }
         )
         async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)
+            browser = await p.chromium.launch(headless=True, executable_path=os.getenv("CHROMIUM_PATH"))
             try:
-                for kind in ["players", "rating", "donations", "cwl", "strength", "strength_detail", "profile", "raid_history", "defense", "strength_help"]:
-                    raw, _ = await w.data({"s": kind, "p": 1, "page": 3, "tag": "#P0"}, 7, "a" * 12, 42)
+                for kind in ["players", "rating", "donations", "cwl", "strength", "strength_detail", "profile", "raid_history", "defense", "strength_help", "progress", "progress_details"]:
+                    raw, _ = await w.data({"s": "progress" if kind == "progress_details" else kind, "details": kind == "progress_details", "p": 1, "page": 3, "tag": "#P0"}, 7, "a" * 12, 42)
                     for theme in ["light", "dark"]:
                         for width in [320, 390]:
                             page = await browser.new_page(
@@ -94,6 +99,10 @@ async def main():
                             height = await page.locator("body").evaluate(
                                 "e=>e.getBoundingClientRect().height"
                             )
+                            if kind.startswith("progress"):
+                                notes = page.locator("#rows .note")
+                                assert await notes.count() > 0
+                                assert await notes.evaluate_all("nodes => nodes.every(n => n.scrollWidth <= n.clientWidth)")
                             assert height <= 600, (kind, theme, width, height)
                             assert await page.evaluate(
                                 "document.documentElement.scrollWidth <= innerWidth"

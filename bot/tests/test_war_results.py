@@ -37,10 +37,8 @@ def test_cwl_orientation_and_stable_identity():
     assert "Enemy&lt;&gt;" in format_result(swapped, "#OURS", rng=random.Random(3))
 
 
-def test_five_phrases_for_each_outcome():
-    assert {kind: len(set(phrases)) for kind, phrases in PHRASES.items()} == {
-        "win": 5, "loss": 5, "draw": 5,
-    }
+def test_varied_unique_phrases_for_each_outcome():
+    assert all(len(set(lines)) == len(lines) >= 8 for lines in PHRASES.values())
     for kind, conditions in (
         ("win", ((35, 32), (98, 80))),
         ("loss", ((30, 32), (80, 90))),
@@ -49,7 +47,7 @@ def test_five_phrases_for_each_outcome():
         war = sample(stars=conditions[0], destruction=conditions[1])
         assert classify_result(war, "#OURS") == kind
         outputs = {format_result(war, "#OURS", rng=random.Random(i)) for i in range(80)}
-        assert len(outputs) == 5
+        assert len(outputs) == len(PHRASES[kind])
 
 
 def test_recency_filters_old_cwl_wars():
@@ -72,3 +70,15 @@ def test_empty_first_poll_still_initializes(tmp_path):
     s = WarAnnouncementStore(str(tmp_path / "db.sqlite"))
     assert s.claim_new(-100, []) == []
     assert s.claim_new(-100, ["new-result"]) == ["new-result"]
+
+
+def test_tiebreaks_have_context_and_precise_display():
+    from app.war_results import DECIDERS
+    w = sample(stars=(45,45), destruction=(98.24,98.22))
+    memory = {}
+    outputs = [format_result(w, "#OURS", memory=memory) for _ in DECIDERS["win_damage"]]
+    assert {s.split("\n")[-1] for s in outputs} == set(DECIDERS["win_damage"])
+    assert "98.24% : 98.22%" in outputs[0]
+    w["opponent"].pop("destructionPercentage")
+    w["clan"]["stars"] += 1
+    assert "98.24% : —" in format_result(w,"#OURS")

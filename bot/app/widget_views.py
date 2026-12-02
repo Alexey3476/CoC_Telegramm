@@ -164,18 +164,25 @@ async def view(route, owner, storage, group, fetch):
             days = route.get("days", 7)
             data = await fetch("/progress/" + quote(tag, safe=""), {"days": days})
             changes = data.get("changes") or {}
-            items = []
-            for key, x in changes.items():
+            from app.ranked_ui import ranked_lines, ladder_line, ranked_summary
+            details = route.get("details", False)
+            battle_lines = ranked_lines(data.get("ranked")) if details else ranked_summary(data.get("ranked"))
+            items = [(line, None) for line in battle_lines]
+            button("К сводке" if details else "Разбор боёв", "progress", tag=tag, days=days, details=not details)
+            ladder = ladder_line(data.get("tierDays"))
+            if ladder and not details:
+                items.insert(0, (ladder, None))
+            for key, x in ({} if details else changes).items():
                 if isinstance(x, dict) and "delta" in x:
                     items.append((key, x))
                 elif isinstance(x, dict):
                     items.extend(x.items())
-            for key, x in paginate(items, "Развитие", size=3):
+            for key, x in paginate(items, "Разбор боёв" if details else "Развитие", size=2 if details else 3):
                 d["r"].append(
                     [
-                        short(key),
+                        key if x is None else short(key),
                         "",
-                        short(x.get("delta") if isinstance(x, dict) else x),
+                        "" if x is None else short(x.get("delta") if isinstance(x, dict) else x),
                     ]
                 )
             d["f"] = (
@@ -183,7 +190,9 @@ async def view(route, owner, storage, group, fetch):
                 if data.get("historyAvailable")
                 else "История пока не накоплена"
             )
-            for n in (7, 30, 0):
+            if details:
+                d["f"] = "95% — интервал для наблюдаемой доли. Проверка КВ исключает всю оцениваемую войну."
+            for n in (() if details else (7, 30, 0)):
                 button(str(n) + " д." if n else "Всё", "progress", tag=tag, days=n)
         if kind != "profile":
             button("← Профиль", "profile", tag=tag)
@@ -266,6 +275,9 @@ async def view(route, owner, storage, group, fetch):
         d["r"] = [[labels[k], "Баллы", str(v) if v is not None else "Нет данных"] for k,v in item["contributions"].items()]
         d["k"] = [["TH", item.get("townHallLevel")], ["Индекс", item.get("accountStrength")]]
         d["f"] = f"Доступность данных: {item['coverage']}%. Ратуша: +{item['thContribution']} баллов."
+        comparison = item.get("armyComparison") or {}
+        if sum(comparison.values()):
+            d["s"] = f"Армия лучше {comparison['ahead']} из {sum(comparison.values())} сопоставимых"
         button("Как считается", "strength_help", page=0, back=dict(route))
         buttons.append(("← К списку", route.get("back", {"s": "strength"})))
     elif kind == "strength_help":
