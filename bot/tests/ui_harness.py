@@ -105,6 +105,8 @@ class TelegramTransport(BaseRequest):
                     },
                     "from": {"id": 999, "is_bot": True, "first_name": "Trobley"},
                 }
+                if "message_thread_id" in params:
+                    result.update(is_topic_message=True, message_thread_id=params["message_thread_id"])
             else:
                 mid = params["message_id"]
                 result = copy.deepcopy(self.messages.get((chat_id, mid)))
@@ -240,6 +242,7 @@ class Harness:
         self.update_id = 0
         self.user = OWNER
         self.chat = OWNER
+        self.thread = None
         self.token_valid = True
         self.fail_paths = set()
         self.empty = False
@@ -387,6 +390,10 @@ class Harness:
                 "snapshotDay": "2026-11-05",
                 "changes": {"expLevel": {"from": 250, "to": 280, "delta": 30}},
             }
+        elif path.startswith("/defense/"):
+            result = {"attacksReceived": 3, "equalTHAttacks": 2, "defenseIndex": 70}
+        elif path.startswith("/raid-history/"):
+            result = {"observedSeasons": 2, "participations": 2, "attacks": 12, "gold": 18000}
         elif path == "/selection/weights":
             result = {
                 "war": {"strength": 20, "quality": 35, "discipline": 35, "role": 10},
@@ -407,7 +414,8 @@ class Harness:
 
     @property
     def screen(self):
-        state = navigator.screens.get((self.chat, self.user))
+        key = (self.chat, self.user) if self.thread is None else (self.chat, self.user, self.thread)
+        state = navigator.screens.get(key)
         assert state and state.message, (
             f"No screen for {self.user}; errors={self.errors}"
         )
@@ -446,6 +454,8 @@ class Harness:
             message["entities"] = [
                 {"type": "bot_command", "offset": 0, "length": len(text.split()[0])}
             ]
+        if self.thread is not None:
+            message.update(is_topic_message=True, message_thread_id=self.thread)
         return await self.process({"message": message})
 
     async def click(self, action, *, raw=None, message=None):

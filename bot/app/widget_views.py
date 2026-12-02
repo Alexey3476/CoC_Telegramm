@@ -2,6 +2,8 @@
 
 from urllib.parse import quote
 
+from app.settings import settings
+
 
 def row_name(value):
     value = str(value or "—")
@@ -76,6 +78,8 @@ async def view(route, owner, storage, group, fetch):
             ("📋 Управление", "tools"),
         ]:
             button(label, screen)
+        if settings.ai_enabled and settings.ai_private_enabled:
+            button("🤖 AI", "flow", flow="ai")
     elif kind in {"accounts", "players"}:
         d["t"] = "Мои аккаунты" if kind == "accounts" else "Игроки клана"
         members = (await fetch("/clan")).get("memberList", [])

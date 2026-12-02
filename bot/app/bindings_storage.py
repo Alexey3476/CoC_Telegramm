@@ -17,6 +17,7 @@ class Binding:
     telegram_username: str | None
     telegram_full_name: str
     created_at: str
+    token_verified: bool = False
 
 
 class BindingsStorage:
@@ -34,6 +35,7 @@ class BindingsStorage:
 
     def _ensure_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS bindings (
@@ -78,6 +80,9 @@ class BindingsStorage:
                 """CREATE INDEX IF NOT EXISTS idx_linked_accounts_user
                    ON linked_accounts(group_id, telegram_user_id)"""
             )
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(linked_accounts)")}
+            if "token_verified" not in columns:
+                conn.execute("ALTER TABLE linked_accounts ADD COLUMN token_verified INTEGER NOT NULL DEFAULT 0")
             # Additive migration, never destroy existing primary bindings.
             conn.execute(
                 """INSERT OR IGNORE INTO linked_accounts
@@ -102,13 +107,14 @@ class BindingsStorage:
                 raise ValueError("Player account is already linked to another Telegram user")
             conn.execute(
                 """INSERT INTO linked_accounts
-                (group_id,telegram_user_id,coc_player_tag,telegram_username,telegram_full_name,created_at)
-                VALUES(?,?,?,?,?,?)
+                (group_id,telegram_user_id,coc_player_tag,telegram_username,telegram_full_name,created_at,token_verified)
+                VALUES(?,?,?,?,?,?,?)
                 ON CONFLICT(group_id,coc_player_tag) DO UPDATE SET
+                  token_verified=max(linked_accounts.token_verified,excluded.token_verified),
                   telegram_username=excluded.telegram_username,
                   telegram_full_name=excluded.telegram_full_name""",
                 (binding.group_id,binding.telegram_user_id,binding.coc_player_tag,
-                 binding.telegram_username,binding.telegram_full_name,binding.created_at),
+                 binding.telegram_username,binding.telegram_full_name,binding.created_at,int(binding.token_verified)),
             )
             primary = conn.execute(
                 "SELECT coc_player_tag FROM bindings WHERE group_id=? AND telegram_user_id=?",
@@ -324,4 +330,5 @@ class BindingsStorage:
             telegram_username=row["telegram_username"],
             telegram_full_name=str(row["telegram_full_name"]),
             created_at=str(row["created_at"]),
+            token_verified=bool(row["token_verified"]) if "token_verified" in row.keys() else False,
         )

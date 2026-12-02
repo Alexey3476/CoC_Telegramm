@@ -161,6 +161,36 @@ def progress_changes(data: dict) -> list[str]:
     for key,label in (("heroes","Герои"),("heroEquipment","Снаряжение")):
         for hero, change in changes.get(key, {}).items():
             lines.append(f"• {label}: {html.escape(str(hero)[:35])} {change['from']} → {change['to']}")
+    metrics = data.get("metricChanges") or {}
+    if strength := metrics.get("accountStrength"):
+        lines.append(f"• Сила аккаунта: {strength['from']:g} → {strength['to']:g}")
+    labels = {"discipline": "Дисциплина", "attackQuality": "Качество атак", "defense": "Защита",
+              "rank": "Место в клане", "ratingScore": "Баллы рейтинга"}
+    for mode, name in (("war", "КВ"), ("cwl", "ЛВК")):
+        for key, label in labels.items():
+            if change := (metrics.get(mode) or {}).get(key):
+                lines.append(f"• {name} · {label}: {change['from']:g} → {change['to']:g}")
+    return lines
+
+
+def _latest_metrics(data: dict) -> list[str]:
+    if not (series := data.get("metricSeries")):
+        return []
+    latest = series[-1]["metrics"]
+
+    def value(number, unit=""):
+        return f"{number:g}{unit}" if number is not None else "н/д"
+
+    lines = [f"\n<b>Рейтинги и наблюдения · {series[-1]['day']}</b>",
+             f"Сила аккаунта {value(latest.get('accountStrength'))} · "
+             f"донат {value((latest.get('activity') or {}).get('donations'))}"]
+    for mode, name in (("war", "КВ"), ("cwl", "ЛВК")):
+        row = latest.get(mode) or {}
+        sample = row.get("sample") or {}
+        lines.append(f"{name} · место {value(row.get('rank'))} · дисциплина {value(row.get('discipline'), '%')} "
+                     f"· атаки {value(row.get('attackQuality'), '%')} · защита {value(row.get('defense'), '%')}")
+        lines.append(f"Выборка {name} · {sample.get('wars', 0)} войн · {sample.get('attacks', 0)} атак · "
+                     f"{sample.get('equalTHDefenses', 0)} защит от равной TH")
     return lines
 
 
@@ -180,12 +210,16 @@ def progress_text(data: dict, name: str, days: int, page: int = 0, *, details: b
     if ladder:
         lines.append(html.escape(ladder))
     lines.extend(html.escape(line) for line in ranked_summary(data.get("ranked")))
-    if not data.get("historyAvailable"):
+    lines.extend(_latest_metrics(data))
+    if not data.get("historyAvailable") and not data.get("metricComparisonDay"):
         lines.append("Пока только один календарный день наблюдений. Сравнение появится после второго.")
     else:
         changes = progress_changes(data)
         page = page_index(page,len(changes),15)
-        lines.append(f"Сравнение с {data.get('comparisonDay')} · Страница {page+1}/{max(1,(len(changes)+14)//15)}:")
+        comparison_day = data.get("comparisonDay") or data.get("metricComparisonDay")
+        lines.append(f"Сравнение с {comparison_day} · Страница {page+1}/{max(1,(len(changes)+14)//15)}:")
+        if data.get("metricComparisonDay") and data["metricComparisonDay"] != comparison_day:
+            lines.append(f"Рейтинги сравниваются со снимком за {data['metricComparisonDay']}.")
         lines.extend(changes[page*15:(page+1)*15])
         if not changes: lines.append("Изменений за выбранный период не обнаружено.")
     lines.append(f"\nВ базе снимков: {data.get('snapshotCount', '?')}. "
