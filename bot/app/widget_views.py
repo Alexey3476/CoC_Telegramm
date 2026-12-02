@@ -164,17 +164,20 @@ async def view(route, owner, storage, group, fetch):
             days = route.get("days", 7)
             data = await fetch("/progress/" + quote(tag, safe=""), {"days": days})
             changes = data.get("changes") or {}
-            from app.ranked_ui import ranked_lines, ladder_line
-            items = [(line, None) for line in ranked_lines(data.get("ranked"))]
+            from app.ranked_ui import ranked_lines, ladder_line, ranked_summary
+            details = route.get("details", False)
+            battle_lines = ranked_lines(data.get("ranked")) if details else ranked_summary(data.get("ranked"))
+            items = [(line, None) for line in battle_lines]
+            button("К сводке" if details else "Разбор боёв", "progress", tag=tag, days=days, details=not details)
             ladder = ladder_line(data.get("tierDays"))
-            if ladder:
+            if ladder and not details:
                 items.insert(0, (ladder, None))
-            for key, x in changes.items():
+            for key, x in ({} if details else changes).items():
                 if isinstance(x, dict) and "delta" in x:
                     items.append((key, x))
                 elif isinstance(x, dict):
                     items.extend(x.items())
-            for key, x in paginate(items, "Развитие", size=3):
+            for key, x in paginate(items, "Разбор боёв" if details else "Развитие", size=2 if details else 3):
                 d["r"].append(
                     [
                         key if x is None else short(key),
@@ -187,7 +190,9 @@ async def view(route, owner, storage, group, fetch):
                 if data.get("historyAvailable")
                 else "История пока не накоплена"
             )
-            for n in (7, 30, 0):
+            if details:
+                d["f"] = "95% — интервал для наблюдаемой доли. Проверка КВ исключает всю оцениваемую войну."
+            for n in (() if details else (7, 30, 0)):
                 button(str(n) + " д." if n else "Всё", "progress", tag=tag, days=n)
         if kind != "profile":
             button("← Профиль", "profile", tag=tag)

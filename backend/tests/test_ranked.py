@@ -139,3 +139,23 @@ def test_invalid_progress_window_is_rejected_before_upstream_calls():
     from app.main import app
 
     assert TestClient(app).get("/progress/%23P0?days=8").status_code == 422
+
+
+def test_validation_holds_out_entire_war_and_excludes_players_other_hits():
+    def war(hits):
+        attackers, defenders = [], []
+        for i, (attacker, defender, th, stars) in enumerate(hits, 1):
+            attackers.append({"tag": attacker, "townhallLevel": th, "attacks": [
+                {"defenderTag": defender, "order": i, "stars": stars}]})
+            defenders.append({"tag": defender, "townhallLevel": 16})
+        return {"_warKind": "war", "state": "warEnded", "clan": {"members": attackers},
+                "opponent": {"members": defenders}}
+    first = war([("p", "x", 16, 3), ("q", "y", 16, 0), ("d", "z", 17, 3)])
+    second = war([("p", "x", 16, 0), ("q", "y", 16, 3), ("d", "z", 17, 0)])
+    single = matchup_report([first], "p")["attack"]
+    assert "validation" not in single
+    result = matchup_report([first, second], "p")["attack"]["validation"]
+    assert result == {"hits": 2, "wars": 2, "matchupMAE": 0.0, "formatMAE": 1.5}
+    assert matchup_report([second, first], "p")["attack"]["validation"] == result
+    second["_warKind"] = "cwl"
+    assert "validation" not in matchup_report([first, second], "p")["attack"]

@@ -121,7 +121,7 @@ def delete_keyboard(index: int) -> InlineKeyboardMarkup:
     ])
 
 
-def progress_keyboard(profiles: list[dict], selected: int, days: int, page: int = 0, pages: int = 1) -> InlineKeyboardMarkup:
+def progress_keyboard(profiles: list[dict], selected: int, days: int, page: int = 0, pages: int = 1, *, details: bool = False) -> InlineKeyboardMarkup:
     account_page = selected // 5
     rows = [[InlineKeyboardButton(("✓ " if i == selected else "") +
                                   str(p.get("name") or p.get("tag") or "?")[:22],
@@ -130,12 +130,15 @@ def progress_keyboard(profiles: list[dict], selected: int, days: int, page: int 
     nav = []
     if page: nav.append(InlineKeyboardButton("◀ Изменения", callback_data=f"growth:page:{page-1}"))
     if page+1 < pages: nav.append(InlineKeyboardButton("Изменения ▶", callback_data=f"growth:page:{page+1}"))
-    if nav: rows.append(nav)
-    rows.append([
-        InlineKeyboardButton("7 дней" + (" ✓" if days == 7 else ""), callback_data="growth:days:7"),
-        InlineKeyboardButton("30 дней" + (" ✓" if days == 30 else ""), callback_data="growth:days:30"),
-        InlineKeyboardButton("Всё" + (" ✓" if days == 0 else ""), callback_data="growth:days:0"),
-    ])
+    if nav and not details: rows.append(nav)
+    rows.append([InlineKeyboardButton("К сводке" if details else "Разбор боёв",
+                                     callback_data="growth:view:summary" if details else "growth:view:details")])
+    if not details:
+        rows.append([
+            InlineKeyboardButton("7 дней" + (" ✓" if days == 7 else ""), callback_data="growth:days:7"),
+            InlineKeyboardButton("30 дней" + (" ✓" if days == 30 else ""), callback_data="growth:days:30"),
+            InlineKeyboardButton("Всё" + (" ✓" if days == 0 else ""), callback_data="growth:days:0"),
+        ])
     rows.append([InlineKeyboardButton("◀ Профиль", callback_data=f"acct:view:{selected}"),
                  InlineKeyboardButton("🏠 Штаб", callback_data="menu_home")])
     return InlineKeyboardMarkup(rows)
@@ -161,15 +164,22 @@ def progress_changes(data: dict) -> list[str]:
     return lines
 
 
-def progress_text(data: dict, name: str, days: int, page: int = 0) -> str:
+def progress_text(data: dict, name: str, days: int, page: int = 0, *, details: bool = False) -> str:
     period = "вся история" if days == 0 else f"{days} дней"
     lines = [f"📈 <b>Развитие {html.escape(str(name)[:50])}</b>",
              f"Снимки: {period} · Последний снимок: {data.get('snapshotDay') or '?'}"]
-    from app.ranked_ui import ranked_lines, ladder_line
+    from app.ranked_ui import ranked_lines, ladder_line, ranked_summary
+    if details:
+        report = data.get("ranked")
+        lines = [f"⚔️ <b>Разбор боёв · {html.escape(str(name)[:50])}</b>"]
+        lines.extend(html.escape(line) for line in ranked_lines(report))
+        lines.append("95% — интервал Уилсона для доли в журнале. Повторные соперники могут сужать его искусственно."
+                     if report else "Пока нет разбора боёв.")
+        return bounded_lines(lines)
     ladder = ladder_line(data.get("tierDays"))
     if ladder:
         lines.append(html.escape(ladder))
-    lines.extend(html.escape(line) for line in ranked_lines(data.get("ranked")))
+    lines.extend(html.escape(line) for line in ranked_summary(data.get("ranked")))
     if not data.get("historyAvailable"):
         lines.append("Пока только один календарный день наблюдений. Сравнение появится после второго.")
     else:

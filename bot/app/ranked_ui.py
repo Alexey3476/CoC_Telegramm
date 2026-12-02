@@ -56,6 +56,11 @@ def ranked_lines(report):
             lines.append(
                 f"КВ · {label}: {delta:+.1f} ★ к среднему при тех же TH. Первых ударов: {comparison['matched']}, в сравнении: {comparison['peerHits']}"
             )
+        validation = comparison.get("validation")
+        if validation:
+            lines.append(f"{label} · проверка на {validation['hits']} ударах (войн: {validation['wars']}). "
+                         f"Средняя ошибка по паре TH: {validation['matchupMAE']:.2f} ★, "
+                         f"без учёта TH: {validation['formatMAE']:.2f} ★. Меньше — точнее.")
     return lines
 
 
@@ -70,3 +75,32 @@ def ladder_line(days):
             f"Смена лиги: {prior['tier']} → {latest}. В текущей: {seen} дн. наблюдений."
         )
     return f"{latest}: {seen} дн. наблюдений в этой лиге."
+
+
+def ranked_summary(report):
+    """Use one named source per direction, preferring the player's current tournament."""
+    if not report:
+        return []
+    modes = report.get("modes") or {}
+    sources = (("Группа", report.get("groupRates") or {}),
+               ("Журнал Legend", modes.get("legend") or {}),
+               ("Журнал турнира", modes.get("ranked") or {}))
+    lines = []
+    for key, label in (("holds", "защита без тройки"), ("triples", "атака на три звезды")):
+        for source, rates in sources:
+            metric = rates.get(key)
+            if metric:
+                lines.append(f"{source} · {label}: {metric['successes']}/{metric['trials']}.")
+                break
+    if not lines:
+        if report.get("available", {}).get("battles") is False:
+            lines.append("Журнал боёв сейчас недоступен.")
+        else:
+            lines.append("В доступном журнале пока нет рейтинговых атак и защит.")
+    seasons = report.get("seasons") or []
+    if seasons:
+        last = seasons[0]
+        used, limit = last.get("used"), last.get("limit")
+        if type(used) is int and type(limit) is int and 0 <= used <= limit and limit > 0:
+            lines.append(f"Последний турнир · использовано {used}/{limit} атак.")
+    return lines

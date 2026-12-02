@@ -18,3 +18,16 @@ def test_unavailable_battlelog_and_inconsistent_season_budget():
     lines = ranked_lines({"available": {"battles": False}, "seasons": [{"used": 12, "limit": 8}]})
     assert any("недоступен" in line for line in lines)
     assert not any("12 из 8" in line for line in lines)
+
+
+def test_summary_uses_single_named_source_per_direction_and_details_remain_accessible():
+    from app.profile_ui import progress_text, progress_keyboard
+    rate = {"successes": 2, "trials": 3, "interval": [21, 94]}
+    data = {"ranked": {"tier":"Legend II", "groupRates":{"holds":rate},
+                       "modes":{"legend":{"holds":rate, "triples":rate}}}}
+    summary = progress_text(data, "<Lex>", 7)
+    assert summary.count("защита без тройки") == 1 and "2/3" in summary and "95%" not in summary
+    details = progress_text(data, "<Lex>", 7, details=True)
+    assert "Уилсона" in details and "&lt;Lex&gt;" in details
+    assert "growth:view:details" in str(progress_keyboard([],0,7))
+    assert "growth:days" not in str(progress_keyboard([],0,7,details=True))

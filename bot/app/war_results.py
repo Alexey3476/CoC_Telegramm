@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from app.ui import parse_game_time
+from app.clubhouse import draw_line
 
 
 PHRASES: dict[str, tuple[str, ...]] = {
@@ -22,6 +23,10 @@ PHRASES: dict[str, tuple[str, ...]] = {
         "Деревню отстроят. Скрин табло уже не удалить.",
         "Всем, кто смотрел последнюю атаку сквозь пальцы: можно открывать глаза.",
         "Протокол короткий: пришли, снесли, в чате написали «изи». Пульс на часах засекречен.",
+        "Вышли на войну за звёздами. На этот раз даже принесли.",
+        "Кто написал «лёгкая», пусть покажет, где у него на экране отпечатался палец.",
+        "Разбор ошибок завтра. Сегодня у нас просмотр одних и тех же трёшек по шестому кругу.",
+        "Сегодня можно честно ответить на «ну как там?» одним скрином.",
         "Сегодня повтор можно смотреть со звуком и без валидола.",
     ),
     "loss": (
@@ -29,6 +34,9 @@ PHRASES: dict[str, tuple[str, ...]] = {
         "В графе «план Б» кто-то нарисовал ещё одного дракона.",
         "Первый раз смотрю повтор как аналитик. Второй — чтобы спокойно сказать «блядь» там, где не успел в прямом эфире.",
         "Сопернику — победу. Нам — право поставить повтор на паузу и сказать «вот тут».",
+        "Я уже нашёл, что надо было сделать иначе. Жаль, кнопка «назад» только в меню.",
+        "Можно было бы свалить на интернет. Увы, повтор грузится прекрасно.",
+        "Протокол разбора: чай, повтор, пауза. Кто начинает со слова «очевидно», тот чай и ставит.",
         "Чёрт. У них тоже оказался план.",
     ),
     "draw": (
@@ -36,9 +44,40 @@ PHRASES: dict[str, tuple[str, ...]] = {
         "Сверили звёзды. Сверили проценты. Дальше что, мериться остатком батарейки?",
         "Две армии, куча развалин. По документам ничего не произошло.",
         "Главный победитель — строители. Заказы с обеих сторон.",
+        "Вот теперь фраза «мы ничем не хуже» подкреплена документами.",
+        "Табло проверил дважды. Во второй раз стало только обиднее за потраченное время.",
+        "Кому медаль? Давайте на цепочку с двух сторон карабины прицепим.",
         "Победную речь и разнос отменяем. Получился свободный вечер.",
     ),
 
+}
+
+
+DECIDERS = {
+    "win_damage": (
+        "Звёзды пересчитали и мы, и они. Хорошо, что кто-то всё-таки снёс тот лишний процент.",
+        "Сегодня самая красивая часть табло — после запятой.",
+        "Когда говорят «да нахрена добивать этот сарай», просто присылай этот счёт.",
+        "Звёзды поровну. Строителей противника подвёл объём выполненных работ.",
+    ),
+    "loss_damage": (
+        "По звёздам выдохнул. Потом дочитал строку с процентами. Зря выдохнул.",
+        "Сегодня мы очень конкретно узнали, зачем в табло вторая строчка.",
+        "Смотрел только на звёзды и был счастлив примерно полсекунды.",
+        "На калькулятор жалоб нет. А вот настроение он мне испортил.",
+    ),
+    "win_one": (
+        "Одна звезда. Вот теперь можно убрать руки с головы.",
+        "Кто говорил «да что там эта одна звезда» — оставляем скрин на память.",
+        "Победили ровно настолько, чтобы сопернику захотелось пересчитать.",
+        "Запас — ровно одна звезда. Отметить это дело предлагаю с запасом побольше.",
+    ),
+    "loss_one": (
+        "Одной, блядь. Пойду чай поставлю. Пока кипит — можно ещё раз пересчитать.",
+        "Одной звезды не хватило. Уже знаю, какой повтор буду смотреть в три ночи.",
+        "Проиграли в одну. Руки сами тянутся потыкать в табло, вдруг там ещё кнопка есть.",
+        "Столько всего снесли, а в голове крутится только одна звезда.",
+    ),
 }
 
 
@@ -78,7 +117,7 @@ def classify_result(war: dict[str, Any], clan_tag: str) -> str | None:
     return "draw"
 
 
-def format_result(war: dict[str, Any], clan_tag: str, *, rng: random.Random | None = None) -> str:
+def format_result(war: dict[str, Any], clan_tag: str, *, rng: random.Random | None = None, memory: dict | None = None) -> str:
     result = classify_result(war, clan_tag)
     if result is None:
         raise ValueError("War has no verifiable completed result for this clan")
@@ -86,17 +125,28 @@ def format_result(war: dict[str, Any], clan_tag: str, *, rng: random.Random | No
     if opponent.get("tag") == clan_tag:
         clan, opponent = opponent, clan
     header = {"win": "🏆 Победа!", "loss": "⚔️ Поражение", "draw": "🤝 Ничья"}[result]
-    choice = (rng or random).choice(PHRASES[result])
     own_name = html.escape(str(clan.get("name") or "Наш клан"))
     other_name = html.escape(str(opponent.get("name") or "Соперник"))
     our_stars, their_stars = int(clan["stars"]), int(opponent["stars"])
-    own_damage = float(clan.get("destructionPercentage") or 0)
-    their_damage = float(opponent.get("destructionPercentage") or 0)
+    pool = result
+    if result != "draw":
+        if our_stars == their_stars:
+            pool += "_damage"
+        elif abs(our_stars - their_stars) == 1:
+            pool += "_one"
+    phrases = DECIDERS.get(pool, PHRASES[result])
+    choice = draw_line(pool, phrases, memory, rng or random) if memory is not None else (rng or random).choice(phrases)
+
+    def damage(side):
+        value = side.get("destructionPercentage")
+        if value is None:
+            return "—"
+        return f"{float(value):.2f}".rstrip("0").rstrip(".") + "%"
     return (
         f"<b>{header}</b>\n"
         f"🏰 {own_name} vs {other_name}\n"
         f"⭐ {our_stars} : {their_stars} · "
-        f"💥 {own_damage:.1f}% : {their_damage:.1f}%\n\n"
+        f"💥 {damage(clan)} : {damage(opponent)}\n\n"
         f"{html.escape(choice)}"
     )
 

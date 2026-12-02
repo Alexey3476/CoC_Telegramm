@@ -102,6 +102,9 @@ def test_complete_menu_profiles_ratings_history_and_cwl(monkeypatch, tmp_path):
             await h.click("acct:equipment:23:1")
             await h.click("acct:view:23")
             await h.click("acct:progress:23")
+            await h.click("growth:view:details")
+            assert "Разбор боёв" in h.screen["text"]
+            await h.click("growth:view:summary")
             await h.click("growth:days:30")
             await h.click("acct:view:23")
             chosen = h.context.user_data["own_profiles"][23]["tag"]
