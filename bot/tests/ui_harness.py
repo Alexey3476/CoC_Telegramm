@@ -250,7 +250,7 @@ class Harness:
         self.storage = BindingsStorage(self.db)
         for p in self.players[:own]:
             self.storage.upsert_binding(
-                Binding(OWNER, GROUP, p["tag"], None, "Captain<&>", "2026-11-05")
+                Binding(OWNER, GROUP, p["tag"], None, "Captain<&>", "2026-11-05", token_verified=True)
             )
         monkeypatch.setattr(handlers.settings, "clan_group_id", GROUP)
         monkeypatch.setattr(handlers.settings, "coc_clan_tag", "#PPP")

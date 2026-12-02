@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sqlite3
 
 import httpx
 import pytest
@@ -55,16 +56,23 @@ def test_classic_planner_permissions_readiness_and_stale_season(monkeypatch, tmp
             await h.click("cwplan:rewards:1:0")
             assert "Award &lt;&amp;&gt;" in h.screen["text"] and "раунды 1, 2, 3" not in h.screen["text"]
 
+            # A legacy, unverified leadership binding must not open the staff menu.
+            with sqlite3.connect(h.storage.db_path) as db:
+                db.execute("UPDATE linked_accounts SET token_verified=0 WHERE coc_player_tag=?", (tag,))
             await h.text(f"/cwlfix 1 {tag} required")
             assert "подтверждённый аккаунт" in h.screen["text"]
             await h.text("/staff")
-            await h.click("cwplan:team:0:0")
-            assert "Team secret" not in h.screen["text"]
+            assert "cwplan:team:0:0" not in h.actions
 
             h.storage.upsert_binding(Binding(OWNER, GROUP, tag, None, "Captain", "2026-11-05", token_verified=True))
             await h.text("/staff")
             await h.click("cwplan:team:0:0")
             assert "Team secret &lt;&amp;&gt;" in h.screen["text"] and "5-е место" in h.screen["text"]
+            await h.click("cwedit:list:1:0:-")
+            await h.click(f"cwedit:pick:1:0:{tag}")
+            await h.click(f"cwedit:set:1:0:{tag}_preferred")
+            assert "Team secret" in h.screen["text"]
+            assert option_calls[-1]["instructions"] == {"1": {tag: "preferred"}}
             await h.click("cwplan:fullrewards:1:0")
             assert "раунды 1, 2, 3" in h.screen["text"]
             await h.text(f"/cwlfix 1 {tag} required")
@@ -89,9 +97,10 @@ def test_classic_planner_permissions_readiness_and_stale_season(monkeypatch, tmp
             h.chat = OWNER
             await h.text("/staff")
             await h.click("cwplan:team:0:0")
+            await h.click("cwedit:list:1:0:-")
             h.players[0]["role"] = "member"
-            await h.click("cwplan:rotation:1:0")
-            assert "доступны руководству" in h.screen["text"]
+            await h.click(f"cwedit:pick:1:0:{tag}")
+            assert "может руководство" in h.screen["text"]
 
             season = "season:2027-01"
             await h.text("/cwlplan")
@@ -117,3 +126,14 @@ def test_round_decisions_are_persistent_and_cap_required_players(tmp_path):
     reopened = DecisionStore(path)
     assert len(reopened.load("#PPP", "season:2026-12")["instructions"][1]) == 15
     assert reopened.load("#PPP", "season:2027-01")["instructions"] == {}
+
+
+def test_partial_rewards_are_lower_bounds():
+    from app.cwl_planner import planner_screen
+    payload = {"status": "ok", "roundCount": 1, "nextRound": 1,
+               "rounds": [{"number": 1}], "rewards": [
+                   {"name": "Player", "stars": 4, "partial": True,
+                    "starsToEight": None, "projectedFullReward": None, "plannedRounds": []}]}
+    text, _ = planner_screen(payload, "fullrewards", leader=True)
+    assert "Звёзды текущей ЛВК: ≥4/8" in text
+    assert "до 8: неизвестно" in text

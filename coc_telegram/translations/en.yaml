@@ -49,3 +49,5 @@ configuration:
     name: AI prompt size limit (characters)
   ai_max_parallel:
     name: Maximum simultaneous AI requests
+  ai_requests_per_minute:
+    name: AI requests per user per minute

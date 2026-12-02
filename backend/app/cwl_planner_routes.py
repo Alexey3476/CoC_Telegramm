@@ -61,6 +61,7 @@ async def _load_inputs(client, cache, history, clan_tag):
     profiles = {}
     historical = await asyncio.to_thread(history.completed, 60) if history else []
     gate = asyncio.Semaphore(4)
+    rate_limited = asyncio.Event()
 
     async def query_public_roster(tag):
         try:
@@ -73,8 +74,12 @@ async def _load_inputs(client, cache, history, clan_tag):
 
     async def query_profile(tag):
         async with gate:
+            if rate_limited.is_set():
+                return
             try:
                 profiles[tag] = await coc.get_player(client, cache, tag)
+            except (coc.RateLimitError, coc.UnauthorizedError, coc.ForbiddenError):
+                rate_limited.set()
             except PROFILE_ERRORS:
                 pass
 

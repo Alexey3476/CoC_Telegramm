@@ -167,3 +167,81 @@ def test_planner_http_cwl_routes_and_overrides(monkeypatch):
     monkeypatch.setattr(settings, "coc_api_base", "https://coc.invalid")
     monkeypatch.setattr(settings, "coc_clan_tag", CLAN)
     asyncio.run(scenario())
+
+
+def test_missing_published_round_never_becomes_an_available_slot_or_zero_reward():
+    own = members([17] * SIZE, "P")
+    rivals = members([16] * SIZE, "Q")
+    group = group_for(own, [clan(rivals)])
+    result = plan(group)
+    first = result["rounds"][0]
+    assert first["state"] == "unavailable" and not first["mutable"]
+    assert result["nextRound"] == 2 and result["usedOrPlannedSlots"] == 90
+    assert result["projectedPlace"] is None
+    assert all(r["partial"] and r["starsToEight"] is None and r["projectedFullReward"] is None
+               for r in result["rewards"])
+
+
+def test_later_opportunities_consider_opponent_and_locked_places():
+    from app.cwl_planner import future_stars
+
+    pool = [player(member, {}, {}) for member in members([17] * SIZE + [16], "P")]
+    backup = pool[-1].tag
+    easy = [player(member, {}, {}, enemy=True) for member in members([12] * SIZE, "J")]
+    difficult = [player(member, {}, {}, enemy=True) for member in members([18] * SIZE, "J")]
+    assert future_stars(pool, easy, set(), set(), set())[backup] > 2
+    assert backup not in future_stars(pool, difficult, set(), set(), set())
+    assert backup not in future_stars(pool, easy, {p.tag for p in pool[:SIZE]}, set(), set())
+    assert backup in future_stars(pool, difficult, {backup}, set(), set())
+
+
+def test_missing_attack_details_do_not_penalize_player_discipline():
+    from app.cwl_planner import attack_evidence
+
+    own = members([17] * SIZE, "P")
+    rivals = members([17] * SIZE, "J")
+    own[0]["attacks"] = [{"defenderTag": rivals[0]["tag"], "stars": 2}]
+    battle = war(own, rivals, phase="warEnded")
+    battle["clan"]["attacks"] = SIZE
+    results = attack_evidence([battle], CLAN)
+    assert results[own[0]["tag"]]["used"] == results[own[0]["tag"]]["possible"] == 1
+    assert results[own[1]["tag"]]["possible"] == 0
+
+
+def test_a_rate_limit_stops_further_profile_enrichment(monkeypatch):
+    from app import cwl_planner_routes as routes
+
+    group = group_for(members([18] * 40, "P"), [clan(members([18] * 25, "Q"))])
+    requests = []
+
+    async def current(*args, **kwargs):
+        return group, []
+
+    async def rate_limited(_client, _cache, tag):
+        requests.append(tag)
+        await asyncio.sleep(0)
+        raise routes.coc.RateLimitError("quota exhausted")
+
+    monkeypatch.setattr(routes.coc, "get_current_cwl", current)
+    monkeypatch.setattr(routes.coc, "get_player", rate_limited)
+    group_result, _, profiles, _, _ = asyncio.run(routes._load_inputs(None, TTLCache(), None, CLAN))
+    assert group_result["seasonId"] == group["seasonId"] and not profiles
+    assert 1 <= len(requests) <= 4
+
+
+def test_defense_uses_best_equal_th_hit_per_base_and_war():
+    from app.cwl_planner import attack_evidence, attack_value
+
+    defenders = members([17] * SIZE, "P")
+    rivals = members([17, 17, 18] + [17] * 12, "Q")
+    protected, untested = defenders[:2]
+    for rival, stars in zip(rivals, [0, 1, 3]):
+        rival["attacks"] = [{"defenderTag": protected["tag"], "stars": stars}]
+    past = war(defenders, rivals, phase="warEnded")
+    evidence = attack_evidence([past, past], CLAN)
+    base = player(protected, {}, evidence)
+    unknown = player(untested, {}, evidence)
+    assert base.comparable_defenses == 1 and unknown.comparable_defenses == 0
+    assert evidence[base.tag]["starsConceded"] == 1
+    attacker = player(rivals[0], {}, {}, enemy=True)
+    assert attack_value(attacker, base) < attack_value(attacker, unknown)

@@ -153,6 +153,7 @@ def test_legacy_migration_retains_unknown_season_and_reconciles_exact_tag(tmp_pa
     path = tmp_path / "wars.db"
     old = war(None, "20261001T120000Z")
     identified = war("#G", "20261101T120000Z")
+    identified.pop("_warKind")  # Earlier collectors could save the CWL tag without a kind.
     with closing(sqlite3.connect(path)) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA wal_autocheckpoint=0")
@@ -192,3 +193,45 @@ def test_unneeded_opponent_details_removed_after_group_rollover(tmp_path):
     assert payload["opponent"]["stars"] == 3
     assert "members" not in payload["opponent"]
     assert "members" not in payload["clan"]
+
+
+def test_seven_finished_rounds_survive_repoll_and_late_previous_season(tmp_path):
+    history = WarHistory(str(tmp_path / "wars.db"))
+    tags = ["#G", "#R", "#Y", "#J", "#C", "#U", "#V"]
+    group = season("2026-11", tags=tags)
+    wars = [war(tag, f"2026110{i}T120000Z", stars=2) for i, tag in enumerate(tags, 1)]
+    for _ in range(2):
+        season_id, records, mapping = history.cwl.sync(CLAN, group, wars)
+    assert list(mapping.values()) == list(range(1, 8))
+    current = coc_client.current_cwl_players({"seasonId": season_id}, records, CLAN)
+    assert (current[PLAYER]["wars"], current[PLAYER]["stars"], current[PLAYER]["starsToEight"]) == (7, 14, 0)
+    latest = season("2026-12", state="preparation")
+    assert history.cwl.sync(CLAN, latest, [])[1] == []
+    assert history.cwl.sync(CLAN, group, wars) == (None, [], {})
+    assert history.cwl.last_confirmed_current(CLAN) == "season:2026-12"
+    assert len(history.cwl_archived(CLAN)) == 7
+
+
+def test_contradictory_group_and_truncated_final_snapshot(tmp_path):
+    history = WarHistory(str(tmp_path / "wars.db"))
+    first = war("#G", "20261101T120000Z", "inWar")
+    group = season("2026-11", tags=["#G"])
+    assert history.cwl.sync(CLAN, {**group, "clans": [{"tag": OTHER}]}, []) == (None, [], {})
+    assert history.cwl.sync(CLAN, season("2026-11", tags=["#G", "#G"]), []) == (None, [], {})
+    history.cwl.sync(CLAN, group, [first])
+    truncated = {**first, "state": "warEnded", "opponent": {"tag": CLAN}}
+    assert history.cwl.sync(CLAN, group, [truncated])[1][0]["state"] == "inWar"
+    assert history.cwl.sync(CLAN, group, [{**first, "state": "warEnded"}])[1][0]["state"] == "warEnded"
+
+
+def test_full_group_membership_and_single_assignment_per_round(tmp_path):
+    history = WarHistory(str(tmp_path / "wars.db"))
+    group = season("2026-11", tags=["#G"])
+    group["clans"] = [{"tag": tag} for tag in [CLAN, "#Y", "#J", "#C", "#U", "#V", "#L", "#Q"]]
+    history.cwl.sync(CLAN, group, [war("#G", "20261101T120000Z")])
+    group["clans"].reverse()
+    assert history.cwl.sync(CLAN, group, [])[0] == "season:2026-11"
+    group["rounds"][0]["warTags"].append("#R")
+    assert history.cwl.sync(CLAN, group, [war("#R", "20261102T120000Z")]) == (None, [], {})
+    group["clans"][0] = {"tag": "#9"}
+    assert history.cwl.sync(CLAN, group, []) == (None, [], {})

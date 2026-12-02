@@ -18,7 +18,8 @@ def test_current_player_progress_and_past_seasons_have_separate_screens():
                                          "starsToEight": 4, "missedAttacks": 1}},
                "pastSeasons": [{"season": "2026-11", "rounds": 7, "stars": 120}]}
     players, keyboard = cwl_screen(payload, view="players")
-    assert "⭐ 4 · сыграно 2 · до 8 звёзд 4 · пропуски 1" in players
+    assert "Звёзды текущей ЛВК: ≥4/8" in players
+    assert "сыграно ≥2" in players and "пропуски ≥1" in players
     assert "&lt;player&gt;" in players and "2026-11" not in players
     assert "Дополнительные медали распределяет руководство." in players
     assert any(button.callback_data == "cwl:history:0" for row in keyboard.inline_keyboard for button in row)

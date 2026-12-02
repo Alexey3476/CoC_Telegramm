@@ -46,6 +46,7 @@ class AIChat:
         self.plan_loader = plan_loader
         self.lemonade = LemonadeClient(settings)
         self.sessions: OrderedDict[tuple, ChatSession] = OrderedDict()
+        self.request_times: OrderedDict[int, deque[float]] = OrderedDict()
         self.tasks: set[asyncio.Task] = set()
         self.answers: deque[tuple[int, int]] = deque(maxlen=256)
 
@@ -221,6 +222,22 @@ class AIChat:
             if session.picker and update.callback_query:
                 await self._show_picker(update, session.picker)
             return
+        # Limits span this user's private/group/topic sessions, including restarts of a chat.
+        now = monotonic()
+        while self.request_times and next(iter(self.request_times.values()))[-1] <= now - 60:
+            self.request_times.popitem(last=False)
+        user_id = update.effective_user.id
+        if user_id not in self.request_times and len(self.request_times) >= SESSION_CAPACITY * 2:
+            await self._reply(update, "🤖 AI занят. Повтори вопрос через минуту.")
+            return
+        recent = self.request_times.setdefault(user_id, deque())
+        while recent and recent[0] <= now - 60:
+            recent.popleft()
+        if len(recent) >= self.settings.ai_requests_per_minute:
+            await self._reply(update, "🤖 Минутный лимит вопросов исчерпан. Попробуй чуть позже.")
+            return
+        recent.append(now)
+        self.request_times.move_to_end(user_id)
         session.picker = None
         session.task = asyncio.create_task(self._respond(update, context, key, session, question))
         self.tasks.add(session.task)

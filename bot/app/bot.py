@@ -35,7 +35,7 @@ from app.settings import env_snapshot, settings, settings_snapshot, validate_set
 from app.ui import format_war_message, format_raid_message, lineup_message, lineup_keyboard, war_keyboard
 from app.tags import assign_game_tag, sync_tags_daily
 from app.binding_ui import sorted_roster, roster_keyboard, available_roster
-from app.captain import is_captain, captain_report_text
+from app.captain import captain_report_text
 from app.players_ui import roster_page, roster_keyboard as players_roster_keyboard, donation_text, donation_keyboard, hall_text
 from app.profile_ui import (profile_text, profile_keyboard, detail_text, detail_keyboard,
                             delete_keyboard, progress_text, progress_keyboard, progress_changes)
@@ -56,6 +56,8 @@ logger.debug("Debug mode enabled")
 # httpx records full Telegram bot tokens in request URLs at INFO level.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
+# PTB debug records can contain Update objects, including private chat messages.
+logging.getLogger("telegram").setLevel(logging.WARNING)
 # Scrub Telegram bot tokens from every formatted log line and traceback.
 TOKEN_IN_URL = re.compile(r"/bot\d+:[A-Za-z0-9_-]+")
 
@@ -184,7 +186,7 @@ async def log_any_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         "Command received user_id=%s chat_id=%s text=%s",
         update.effective_user.id if update.effective_user else None,
         update.effective_chat.id if update.effective_chat else None,
-        (update.message.text or "").split(" ", 1)[0],
+        (update.message.text or "/").split(maxsplit=1)[0],
     )
 
 
@@ -352,23 +354,17 @@ async def has_captain_access(update: Update, context: ContextTypes.DEFAULT_TYPE)
     """Revalidate role on every privileged action, not just when rendering buttons."""
     if not ensure_private_chat(update) or not update.effective_user:
         return False
-    storage: BindingsStorage = context.application.bot_data["storage"]
-    bindings = storage.get_user_accounts(settings.clan_group_id or 0, update.effective_user.id)
-    if not bindings:
-        return False
-    try:
-        async with httpx.AsyncClient(timeout=settings.request_timeout_seconds) as client:
-            clan_data = await fetch_json(client, "/clan")
-        members = clan_data.get("memberList") or []
-        return any(is_captain(members, account.coc_player_tag) for account in bindings)
-    except (httpx.RequestError, httpx.HTTPStatusError):
-        return False
+    return await verified_leader(
+        user_id=update.effective_user.id, group_id=settings.clan_group_id or 0,
+        backend=fetch_for_operations, bindings_store=context.application.bot_data["storage"],
+    )
+
 
 
 async def staff(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """CoC-leadership-only actions, based on ANY of the owner's verified alts."""
     if not await has_captain_access(update, context):
-        await send_or_edit_message(update, "🛡️ Доступ только главе и соруководителям CoC.")
+        await send_or_edit_message(update, "🛡️ Нужен подтверждённый аккаунт главы или соруководителя CoC. Для проверки используй /bind #ТЕГ.")
         return
     rows = [
         [InlineKeyboardButton("⚔️ КВ · состав", callback_data="menu_nextwar"),
@@ -715,12 +711,6 @@ async def process_binding(
     if not update.effective_user or not update.effective_message:
         return
     context.user_data["awaiting_tag"] = False
-    logger.info(
-        "Bind request received user_id=%s group_id=%s raw_tag=%s",
-        update.effective_user.id,
-        settings.clan_group_id,
-        raw_tag,
-    )
     try:
         tag = normalize_tag(raw_tag)
     except InvalidTagError:
@@ -783,7 +773,8 @@ async def process_binding(
         except InvalidTagError:
             await send_or_edit_message(update, "Этот аккаунт сейчас не состоит в нашем клане.")
             return
-    if settings.require_player_verification and not verified:
+    needs_proof = settings.require_player_verification or payload.get("role") in {"leader", "coLeader"}
+    if needs_proof and not verified:
         context.user_data["pending_coc_tag"] = tag
         context.user_data["awaiting_player_token"] = True
         await send_or_edit_message(update,
@@ -2192,6 +2183,7 @@ def callback_routes(context):
         (r'poll:list:[0-9]+|poll:view:[0-9]+:[0-9]+', context.application.bot_data['polls'].browse),
         (r'cwl:(table|round|players|history):[0-9]+', cwl_callback),
         (r'cwplan:(schedule|enemy|team|rotation|rewards|fullrewards):[0-7]:[0-9]{1,2}', context.application.bot_data['cwl_planner'].callback),
+        (r'cwedit:(list|pick|set):[0-7]:[0-9]{1,2}:[A-Za-z0-9#_-]+', context.application.bot_data['cwl_planner'].edit_callback),
         (r'warlog:list:[0-9]+|warlog:view:[0-9]+:[0-9]+', warlog_callback),
         (r'ops:.*', context.application.bot_data['operations'].callback),
     ]

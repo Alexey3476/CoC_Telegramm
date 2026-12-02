@@ -32,6 +32,9 @@ def player_facts(player):
         "tag",
         "name",
         "townHallLevel",
+        "league",
+        "expLevel",
+        "warStars",
         "donations",
         "raidLoot",
         "warPreference",
@@ -61,6 +64,10 @@ def player_facts(player):
                 "knownTargetAttacks",
                 "playedRounds",
                 "starsToEight",
+                "seasonId",
+                "partial",
+                "completedStars",
+                "averageStars",
             )
     return result
 
@@ -81,10 +88,15 @@ def topic(text):
                 "прогресс клана",
             ),
         ),
-        ("defense", ("защитник", "лучшая защита")),
+        ("defense", ("защитник", "лучшая защита", "лучше защита", "сильнее защита")),
         ("equal", ("против равн", "по равн")),
+        ("battles", ("история атак", "историю атак", "последние атаки", "последних атак"))
+        if "легенд" not in text and "рейтинг" not in text else ("profile", ("история атак", "историю атак")),
         ("wars", ("проигра", "последние войны", "история войн")),
-        ("season", ("сезон лвк", "звёзд сезона", "звезд сезона")),
+        (
+            "season",
+            ("сезон лвк", "звёзд сезона", "звезд сезона", "звёзд лвк", "звезд лвк"),
+        ),
         (
             "rating",
             ("рейтинг", "выше", "качеств", "сравни", "почему", "атак", "дисциплин"),
@@ -101,6 +113,10 @@ def topic(text):
                 "развит",
                 "развив",
                 "донат",
+                "активност",
+                "активен",
+                "легенд",
+                "лиги",
                 "расскажи про",
             ),
         ),
@@ -115,6 +131,10 @@ async def verified_leader(*, user_id, group_id, backend, bindings_store):
     if not settings.coc_clan_tag:
         return False
     try:
+        accounts = await asyncio.to_thread(bindings_store.get_user_accounts, group_id, user_id)
+        verified = {a.coc_player_tag for a in accounts if a.token_verified}
+        if not verified:
+            return False
         roster = await backend("/clan?fresh=true")
         members = roster["memberList"]
         if (
@@ -124,10 +144,6 @@ async def verified_leader(*, user_id, group_id, backend, bindings_store):
             or len(members) != roster.get("members")
         ):
             return False
-        accounts = await asyncio.to_thread(
-            bindings_store.get_user_accounts, group_id, user_id
-        )
-        verified = {a.coc_player_tag for a in accounts if a.token_verified}
         return highest_role(verified, members) in {"leader", "coLeader"}
     except (LookupError, TypeError, ValueError, RuntimeError, OSError, httpx.HTTPError):
         return False
@@ -145,15 +161,25 @@ async def gather_ai_context(
     plan_loader=None,
 ):
     selected = question.strip().upper()
-    if previous.get("pending") and selected in previous.get("options", []):
-        question = previous["pending"] + " " + selected
+    if previous.get("pending"):
+        options = previous.get("options", [])
+        if selected not in options:
+            matches = [
+                tag
+                for label, tag in previous.get("names", [])
+                if label.casefold() == question.strip().casefold()
+            ]
+            if len(matches) == 1 and matches[0] in options:
+                selected = matches[0]
+        if selected in options:
+            question = previous["pending"] + " " + selected
     text = question.casefold()
     intent = topic(text)
-    if (
-        intent is None
-        and not previous.get("tags")
-        and not ("#" in text or "лвк" in text)
-    ):
+    follow_up = previous.get("tags") and any(
+        word in text
+        for word in ("его", "него", "подробн", "истори", "динамик", "а если", "а без")
+    )
+    if intent is None and not follow_up and not ("#" in text or "лвк" in text):
         return AnalyticsResult()
     if intent is None:
         intent = "season" if "лвк" in text else "profile"
@@ -192,14 +218,11 @@ async def gather_ai_context(
                 },
                 sensitive=True,
             )
-        if intent == "demotion":
-            return AnalyticsResult(
-                reply="История атак и участия не показывает, как игрок выполнял обязанности по званию. Для решения о понижении нужна оценка этих обязанностей руководством.",
-                sensitive=True,
-            )
         if intent == "plan":
             plan = await plan_loader() if plan_loader else await backend("/cwl/planner")
-            requested = re.search(r"(?:раунд\w*\s*([1-7])|([1-7])\s*раунд)", text)
+            requested = re.search(
+                r"(?:раунд\w*\s*([1-7])|([1-7])(?:-?[йюго]+)?\s*(?:раунд|войн))", text
+            )
             words = ("перв", "втор", "трет", "четвер", "пят", "шест", "седьм")
             number = (
                 int(requested.group(1) or requested.group(2))
@@ -220,9 +243,14 @@ async def gather_ai_context(
                 data={
                     "source": "cwl/planner",
                     "season": plan.get("seasonId"),
+                    "status": plan.get("status"),
                     "round": fields(
                         row,
                         "number",
+                        "state",
+                        "enemyName",
+                        "rotation",
+                        "blockedRequired",
                         "enemySource",
                         "confirmedSchedule",
                         "enemyTownHalls",
@@ -237,20 +265,58 @@ async def gather_ai_context(
         analysis = await backend(
             "/next-war?mode=cwl" if intent == "bonus" else "/next-war?mode=war"
         )
-        rows = (analysis.get("categories") or {}).get(intent, [])
+        categories = analysis.get("categories") or {}
+        rows = categories.get(intent, [])
+        limits = (
+            "Игровые сигналы для ручной проверки. Управленческие качества не измеряются. "
+            "Отказ от войн допустим."
+        )
+        if intent == "demotion":
+            # Use an existing discipline trigger. Titles alone have no performance threshold.
+            rows = [
+                p
+                for p in categories.get("kick", [])
+                if p.get("role") in {"admin", "coLeader"}
+                and (p.get("missedWarsInARow") or 0) >= 3
+            ]
+            limits += (
+                " Показаны старейшины и соруководители с тремя полностью пропущенными "
+                "назначенными войнами подряд. Это повод обсудить участие; для решения "
+                "о звании нужны сведения об исполнении обязанностей."
+            )
+        if intent == "bonus":
+            season = analysis.get("cwlSeason") or {}
+            rows = [
+                p
+                for p in rows
+                if season.get("seasonId")
+                and (p.get("cwlCurrent") or {}).get("seasonId") == season["seasonId"]
+            ]
+            return AnalyticsResult(
+                data={
+                    "source": "selection",
+                    "category": intent,
+                    "season": fields(season, "state", "seasonId", "partial"),
+                    "candidates": [
+                        fields(player_facts(p), "tag", "name", "cwlCurrent")
+                        for p in rows[:8]
+                    ],
+                    "limits": "Рекомендации по дополнительным медалям. Восемь звёзд относятся к основной награде.",
+                },
+                sensitive=True,
+            )
         return AnalyticsResult(
             data={
                 "source": "selection",
                 "category": intent,
-                "season": (analysis.get("cwlSeason") or {}).get("seasonId"),
                 "candidates": [
                     dict(
                         player_facts(p),
-                        **fields(p, "contributionScore", "missedWarsInARow"),
+                        **fields(p, "role", "contributionScore", "missedWarsInARow"),
                     )
                     for p in rows[:8]
                 ],
-                "limits": "Игровые сигналы для ручной проверки. Управленческие качества не измеряются. Отказ от войн допустим.",
+                "limits": limits,
             },
             sensitive=True,
         )
@@ -262,29 +328,6 @@ async def gather_ai_context(
         if isinstance(p, dict)
         and re.fullmatch(r"#[A-Z0-9]{2,16}", str(p.get("tag", "")))
     }
-    accounts = await asyncio.to_thread(
-        bindings_store.get_user_accounts, group_id, user_id
-    )
-    mine = [a.coc_player_tag for a in accounts if a.coc_player_tag in by_tag]
-    if intent == "season":
-        facts = await backend("/cwl")
-        return AnalyticsResult(
-            data=dict(
-                source="cwl",
-                **fields(
-                    facts,
-                    "state",
-                    "seasonId",
-                    "observedRounds",
-                    "currentPlace",
-                    "wins",
-                    "losses",
-                    "missingWars",
-                    "standingsComplete",
-                    "totalStars",
-                ),
-            )
-        )
     if intent == "growth":
         days = 7 if "недел" in text else 30
         data = await backend(f"/analytics/growth?days={days}")
@@ -299,8 +342,16 @@ async def gather_ai_context(
             }
         )
     if intent in {"wars", "defense", "equal"}:
-        data = await backend("/analytics/battles")
-        facts = fields(data, "completedWars", "from", "to")
+        th = re.search(r"(?:th|тх)\s*(\d{1,2})", text)
+        filters = []
+        if th and intent != "wars":
+            filters.append(f"town_hall={int(th.group(1))}")
+        if "лвк" in text:
+            filters.append("mode=cwl")
+        elif re.search(r"\bкв\b", text):
+            filters.append("mode=war")
+        data = await backend("/analytics/battles" + ("?" + "&".join(filters) if filters else ""))
+        facts = fields(data, "completedWars", "from", "to", "mode", "observedTH")
         if intent == "wars":
             return AnalyticsResult(data={**facts, "recent": data.get("recent", [])})
         key, metric = (
@@ -308,18 +359,17 @@ async def gather_ai_context(
             if intent == "defense"
             else ("equalTHAttacks", "averageStars")
         )
-        th = re.search(r"(?:th|тх)\s*(\d{1,2})", text)
         rows = [
             dict(row, **fields(by_tag[tag], "tag", "name", "townHallLevel"))
             for tag, row in data.get(key, {}).items()
             if tag in by_tag
             and row.get(metric) is not None
-            and (not th or by_tag[tag].get("townHallLevel") == int(th.group(1)))
         ]
-        rows.sort(
-            key=lambda r: (-r[metric] if intent == "defense" else r[metric], r["tag"])
-        )
-        return AnalyticsResult(data={**facts, key: rows[:10]})
+        descending = intent == "defense" or any(word in text for word in ("лучше", "лучший", "сильнее"))
+        rows.sort(key=lambda r: (-r[metric] if descending else r[metric], r["tag"]))
+        return AnalyticsResult(data={**facts, key: rows[:10], "source": "completed clan wars",
+                                     "limits": "Порядок по наблюдаемому результату против равных TH. "
+                                               "Малые выборки недостаточны для вывода о лучшем игроке."})
 
     # Resolve only roster tags. Never interpolate a name, callback value or model text into a route.
     explicit = set(re.findall(r"#[a-z0-9]+", text))
@@ -341,7 +391,10 @@ async def gather_ai_context(
     if (
         len(mentioned) > 1
         and not explicit
-        and not any(w in text for w in ("сравни", "выше", "лучше"))
+        and (
+            len({by_tag[t]["name"].casefold() for t in mentioned}) != len(mentioned)
+            or not any(w in text for w in ("сравни", "выше", "лучше"))
+        )
     ):
         return AnalyticsResult(
             state={"pending": question[:500], "options": mentioned},
@@ -357,7 +410,12 @@ async def gather_ai_context(
     ):
         tags = list(dict.fromkeys([prior[0], *mentioned]))
     own = any(s in text for s in ("мой", "моих", "моём", "моем", "у меня", "мои"))
+    mine = []
     if own and not mentioned:
+        accounts = await asyncio.to_thread(
+            bindings_store.get_user_accounts, group_id, user_id
+        )
+        mine = [a.coc_player_tag for a in accounts if a.coc_player_tag in by_tag]
         if not mine:
             return AnalyticsResult(
                 reply="Для анализа своего аккаунта сначала привяжи его через /bind."
@@ -366,12 +424,70 @@ async def gather_ai_context(
             tags = mine
     if not tags and not own and prior:
         tags = prior
-    if not tags and (intent == "profile" or own or "сравни" in text or "выше" in text):
+    if not tags and (intent in {"profile", "battles"} or own or "сравни" in text or "выше" in text):
         options = mine if own else list(by_tag)
         return AnalyticsResult(
-            state={"pending": question[:500], "options": options},
+            state={
+                "pending": question[:500],
+                "options": options,
+                "names": [(by_tag[t].get("name") or t, t) for t in options],
+            },
             choices=tuple((by_tag[t].get("name") or t, t) for t in options),
             reply="Выбери игрока или напиши его имя или тег.",
+        )
+    if intent == "battles":
+        requested_mode = "cwl" if "лвк" in text else "war" if re.search(r"\bкв\b", text) else None
+        reports = []
+        for tag in tags[:2]:
+            path = "/analytics/attacks/" + quote(tag, safe="")
+            if requested_mode:
+                path += "?mode=" + requested_mode
+            record = await backend(path)
+            reports.append(dict(fields(record, "mode", "warsWithPlayer", "recordedAttacks", "recentAttacks"),
+                                tag=tag, name=by_tag[tag].get("name")))
+        return AnalyticsResult(data={"source": "completed clan wars", "players": reports},
+                               state={"tags": tags, "mode": requested_mode})
+    if intent == "season":
+        facts = await backend("/cwl")
+        summary = fields(facts, "state", "seasonId", "season", "partial", "missingWars")
+        if facts.get("seasonId"):
+            summary.update(
+                fields(
+                    facts,
+                    "observedRounds",
+                    "currentPlace",
+                    "wins",
+                    "losses",
+                    "standingsComplete",
+                    "totalStars",
+                )
+            )
+        current = facts.get("playerProgress") or {}
+        for tag in tags:
+            row = current.get(tag) or {}
+            known = facts.get("seasonId") and row.get("seasonId") == facts["seasonId"]
+            summary.setdefault("players", []).append(
+                {
+                    "tag": tag,
+                    "name": by_tag[tag].get("name"),
+                    "current": fields(
+                        row,
+                        "seasonId",
+                        "stars",
+                        "playedRounds",
+                        "starsToEight",
+                        "completedStars",
+                        "partial",
+                        "wars",
+                        "missedAttacks",
+                    )
+                    if known
+                    else None,
+                }
+            )
+        return AnalyticsResult(
+            data={"source": "cwl", **summary, "baseRewardThreshold": 8},
+            state={"tags": tags, "mode": "cwl"},
         )
     mode = (
         "cwl"
@@ -388,6 +504,17 @@ async def gather_ai_context(
         "observedWarCount": report.get("observedWarCount"),
         "players": [player_facts(p) for p in picked[:8]],
     }
+    if tags:
+        missing = [tag for tag in tags if not any(p["tag"] == tag for p in picked)]
+        if missing:
+            facts["missingRankingFor"] = missing
+    if intent == "rating":
+        facts["scoreMethod"] = (
+            "Итог — сумма scoreComponents × scoreWeights / 100. Для дисциплины и качества "
+            "сырое значение берётся из history (КВ) или cwlHistory (ЛВК). Поправка равна "
+            "(значение × число войн + 50 × 3) / (число войн + 3). При отсутствии оценки "
+            "нейтральные 50 в формуле не измеряют результат игрока."
+        )
     if len(picked) == 1:
         target = picked[0]
         peers = [
@@ -404,14 +531,17 @@ async def gather_ai_context(
             "otherAccountsWithScore": len(scores),
             "meanScore": round(sum(scores) / len(scores), 1) if scores else None,
         }
-    if "без доната" in text or "не учитывать донат" in text:
+    without_donations = re.search(
+        r"без (?:уч[её]та )?донат|не учитыва(?:ть|я) донат", text
+    )
+    if without_donations:
         facts["donationsExcluded"] = True
         for row in facts["players"]:
             row.pop("donations", None)
         facts["scoreNote"] = (
             "Веса боевого рейтинга переданы в scoreWeights. Донат не входит в эту формулу."
         )
-    if intent == "profile" and tags:
+    if intent == "profile" and tags and not without_donations:
         details = []
         days = (
             0
@@ -420,11 +550,21 @@ async def gather_ai_context(
         )
         for tag in tags[:2]:
             encoded = quote(tag, safe="")
+
+            async def read_optional(path):
+                try:
+                    record = await backend(path)
+                except (httpx.HTTPError, TimeoutError, RuntimeError):
+                    return {}
+                return record if isinstance(record, dict) else {}
+
             progress, defense, raids = await asyncio.gather(
-                backend(f"/progress/{encoded}?days={days}"),
-                backend(f"/defense/{encoded}"),
-                backend(f"/raid-history/{encoded}"),
+                read_optional(f"/progress/{encoded}?days={days}"),
+                read_optional(f"/defense/{encoded}"),
+                read_optional(f"/raid-history/{encoded}"),
             )
+            ranked = progress.get("ranked") or {}
+            raid_trend = raids.get("trend") or []
             details.append(
                 {
                     "tag": tag,
@@ -433,27 +573,50 @@ async def gather_ai_context(
                         "comparisonDay",
                         "snapshotDay",
                         "snapshotCount",
+                        "historyAvailable",
                         "changes",
+                        "metricChanges",
+                        "metricComparisonDay",
                     ),
-                    "ranked": fields(
-                        progress.get("ranked") or {},
-                        "tier",
-                        "modes",
-                        "war",
-                        "available",
-                    ),
+                    "ranked": {
+                        **fields(
+                            ranked,
+                            "tier",
+                            "modes",
+                            "war",
+                            "groupRates",
+                            "available",
+                            "groupTrophies",
+                            "legendRank",
+                        ),
+                        "recentSeasons": (ranked.get("seasons") or [])[:3],
+                    },
                     "defense": fields(
                         defense, "attacksReceived", "equalTHAttacks", "defenseIndex"
                     ),
-                    "raids": fields(
-                        raids,
-                        "observedSeasons",
-                        "participations",
-                        "attacks",
-                        "gold",
-                        "goldPerAttack",
-                    ),
+                    "raids": {
+                        **fields(
+                            raids,
+                            "observedSeasons",
+                            "participations",
+                            "attacks",
+                            "available",
+                            "gold",
+                            "goldPerAttack",
+                        ),
+                        "firstObservedParticipation": raid_trend[0].get("start")
+                        if raid_trend
+                        else None,
+                        "lastObservedParticipation": raid_trend[-1].get("start")
+                        if raid_trend
+                        else None,
+                    },
                 }
             )
+        facts["limits"] = (
+            "Донат и результаты боёв подтверждают отдельные действия, а не время последнего входа. "
+            "Рейдовое золото без сведений о целях не определяет качество атак. Источники "
+            "рейтинговых боёв могут пересекаться; не суммируй их. Пустой набор означает нет данных."
+        )
         facts["details"] = details
     return AnalyticsResult(data=facts, state={"tags": tags[:8], "mode": mode})

@@ -54,3 +54,44 @@ def test_daily_snapshots_coexist_with_observations_and_compare_modes(tmp_path):
     assert "attackQuality" not in month["metricChanges"].get("cwl", {})
     assert month["metricSeries"][-1]["metrics"]["war"]["rank"] == 1
     assert month["metricSeries"][-1]["metrics"]["cwl"]["attackQuality"] == 66.7
+
+
+def test_snapshot_migration_backup_and_observed_activity_interval(tmp_path):
+    import sqlite3
+
+    path = str(tmp_path / "progress.db")
+    with sqlite3.connect(path) as old:
+        old.execute("CREATE TABLE player_snapshots (tag TEXT, day TEXT, captured TEXT, data TEXT, PRIMARY KEY(tag,day))")
+        old.execute("INSERT INTO player_snapshots VALUES(?,?,?,?)", (
+            TAG, "2026-11-28", "2026-11-28T10:00:00+00:00", '{"donations":12,"warStars":18}'))
+    store = ProgressStore(path)
+    backup = path + ".pre-metrics-v1.bak"
+    with sqlite3.connect(backup) as old:
+        assert old.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert old.execute("SELECT COUNT(*) FROM player_snapshots").fetchone() == (1,)
+        assert not old.execute("SELECT name FROM sqlite_master WHERE name='player_metric_snapshots'").fetchall()
+    # Donation counter reset and passive trophies/defenses cannot establish activity.
+    day = moment(2026, 12, 1, 21)
+    store.record({"tag": TAG, "donations": 2, "warStars": 20, "defenseWins": 8}, day)
+    store.record({"tag": TAG, "donations": 1, "warStars": 18}, moment(2026, 12, 1, 3))
+    store.record_metrics({TAG: {"activity": {"donations": 2}}}, day)
+    series = store.timeline(TAG, days=7, now=day)["metricSeries"]
+    interval = series[0]["metrics"]["activity"]["interval"]
+    assert interval == {"from": "2026-11-28", "to": "2026-12-01",
+                        "comparable": ["warStars"], "increases": {"warStars": 2}}
+    assert not store.timeline(TAG, days=7, now=moment(2026, 11, 27))["series"]
+
+
+def test_new_unit_invalidates_strength_comparison_even_if_coverage_is_identical(tmp_path):
+    from app.progress import compare_metrics
+
+    policy = SelectionStore(str(tmp_path / "selection.db"))
+    roster = [{"tag": TAG}]
+    metrics = []
+    for heroes in ([{"name": "King", "level": 80, "maxLevel": 100}],
+                   [{"name": "King", "level": 80, "maxLevel": 100}, {"name": "Queen", "level": 1, "maxLevel": 100}]):
+        snap = build_metric_snapshots(CLAN, roster, [{"tag": TAG, "heroes": heroes, "townHallLevel": 18}],
+                                      {"war": [], "cwl": []}, policy)
+        metrics.append({"metrics": snap[TAG]})
+    assert metrics[0]["metrics"]["accountStrength"] > metrics[1]["metrics"]["accountStrength"]
+    assert "accountStrength" not in compare_metrics(metrics)

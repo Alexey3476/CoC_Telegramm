@@ -40,15 +40,31 @@ def growth(path, tags, days):
     return sorted(result, key=lambda row: (-row["delta"]["expLevel"], row["tag"]))
 
 
-def battle_observations(history, clan_tag):
+def battle_observations(history, clan_tag, mode=None, town_hall=None):
+    def kind(war):
+        if war.get("_warKind") in {"war", "cwl"}:
+            return war["_warKind"]
+        if war.get("_warTag"):
+            return "cwl"
+        return "war" if war.get("attacksPerMember") == 2 else "unknown"
+
     wars = completed_for_clan(history.completed(100), clan_tag)
+    if mode:
+        wars = [war for war in wars if kind(war) == mode]
+    # Restrict the player's own TH at the date of battle, on both offense
+    # and defense. Target lookup and opposing attacks still need the enemy side.
+    if town_hall is not None:
+        wars = [{**war, "clan": {**war["clan"], "members": [
+            player for player in war["clan"].get("members") or []
+            if player.get("townhallLevel", player.get("townHallLevel")) == town_hall]}}
+            for war in wars]
     defenses = defense(wars, clan_tag)
     attacks = defaultdict(list)
     recent = []
     for war in wars:
         own, enemy = war["clan"], war["opponent"]
         targets = {
-            p["tag"]: p.get("townhallLevel")
+            p["tag"]: p.get("townhallLevel", p.get("townHallLevel"))
             for p in enemy.get("members", [])
             if p.get("tag")
         }
@@ -57,7 +73,7 @@ def battle_observations(history, clan_tag):
             hits = player.get("attacks") or []
             used += len(hits)
             for hit in hits:
-                stars, th = hit.get("stars"), player.get("townhallLevel")
+                stars, th = hit.get("stars"), player.get("townhallLevel", player.get("townHallLevel"))
                 if (
                     th
                     and th == targets.get(hit.get("defenderTag"))
@@ -70,7 +86,7 @@ def battle_observations(history, clan_tag):
             recent.append(
                 {
                     "ended": war.get("endTime"),
-                    "kind": war.get("_warKind", "war"),
+                    "kind": kind(war),
                     "clan": {k: own[k] for k in side_keys if k in own},
                     "opponent": {k: enemy[k] for k in side_keys if k in enemy},
                     "recordedAttacks": used,
@@ -78,6 +94,8 @@ def battle_observations(history, clan_tag):
             )
     return {
         "completedWars": len(wars),
+        "observedTH": town_hall,
+        "mode": mode or "all",
         "from": wars[-1].get("endTime") if wars else None,
         "to": wars[0].get("endTime") if wars else None,
         "recent": recent,
@@ -93,3 +111,38 @@ def battle_observations(history, clan_tag):
             for tag, values in attacks.items()
         },
     }
+
+
+def player_attack_log(history, clan_tag, player_tag, mode=None):
+    """The twelve latest recorded attacks, newest war and attack order first."""
+    wars = completed_for_clan(history.completed(100), clan_tag)
+    records = []
+    observed_wars = 0
+    attack_count = 0
+    for war in wars:
+        kind = war.get("_warKind") or ("cwl" if war.get("_warTag") else
+                                      "war" if war.get("attacksPerMember") == 2 else "unknown")
+        if mode and mode != kind:
+            continue
+        attacker = next((p for p in war["clan"].get("members") or [] if p.get("tag") == player_tag), None)
+        if not attacker:
+            continue
+        observed_wars += 1
+        defenders = {p["tag"]: p for p in war["opponent"].get("members") or [] if p.get("tag")}
+        attacks = [hit for hit in attacker.get("attacks") or [] if isinstance(hit, dict)]
+        attack_count += len(attacks)
+        if len(records) >= 12:
+            continue
+        ordered = sorted(attacks, key=lambda a: a["order"] if type(a.get("order")) is int else 0,
+                         reverse=True)
+        for hit in ordered[:12 - len(records)]:
+            target = defenders.get(hit.get("defenderTag")) or {}
+            records.append({
+                "kind": kind, "ended": war.get("endTime"), "order": hit.get("order"),
+                "seasonId": war.get("_seasonId"), "attackerTH": attacker.get("townhallLevel"),
+                "defenderTH": target.get("townhallLevel"), "stars": hit.get("stars"),
+                "destruction": hit.get("destructionPercentage"),
+            })
+    return {"source": "completed clan wars", "tag": player_tag, "mode": mode,
+            "warsWithPlayer": observed_wars, "recordedAttacks": attack_count,
+            "recentAttacks": records}

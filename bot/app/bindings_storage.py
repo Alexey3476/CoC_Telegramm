@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
 import sqlite3
+import tempfile
+from contextlib import closing
 import threading
 from dataclasses import dataclass
 from datetime import datetime
@@ -33,9 +36,26 @@ class BindingsStorage:
         conn.row_factory = sqlite3.Row
         return conn
 
+    def _backup_legacy_bindings(self) -> None:
+        destination = Path(self.db_path + ".pre-bindings-v1.bak")
+        if destination.exists():
+            return
+        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+        try:
+            with closing(sqlite3.connect(self.db_path)) as source, closing(sqlite3.connect(temporary)) as target:
+                source.backup(target)
+            os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
     def _ensure_schema(self) -> None:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bindings'").fetchone()
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(linked_accounts)")}
+            if (existing or columns) and "token_verified" not in columns:
+                self._backup_legacy_bindings()
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS bindings (

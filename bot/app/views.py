@@ -8,15 +8,7 @@ from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as K
 from app.navigation import bounded_lines, page_index
 from app.ui import cwl_player_progress, format_cwl_message, game_time
 
-WELCOME = (
-    "Рады видеть тебя в строю, {name}! ⚔️",
-    "{name}, добро пожаловать! Для твоих звёзд здесь найдётся место. ⭐",
-    "{name}, заходи. Про войну — к штабу, про лучшую расстановку — к любым двум людям за тремя мнениями.",
-    "{name}, привет! Если чат внезапно замолчит, это не из-за тебя. Кто-то смотрит последнюю атаку.",
-    "О, {name}! Располагайся. В крепость проси конкретное, у нас тут щедрые люди с гоблинами.",
-    "К нам прибыло подкрепление — {name}! 🛡️",
-    "{name}, устраивайся. Клан уже готовит следующую войну! 🏰",
-)
+from app.phrases import WELCOME
 
 
 def welcome_text(mention, name, tag, previous=None):
@@ -101,7 +93,7 @@ def cwl_screen(data, round_number=0, *, view="table", page=0):
     pager = []
     if view == "players":
         players = sorted((data.get("playerProgress") or {}).items(),
-                         key=lambda item: (-item[1]["stars"], -item[1]["playedRounds"], item[0]))
+                         key=lambda item: (-(item[1].get("stars") or 0), -(item[1].get("playedRounds") or 0), item[0]))
         lines = ["🏆 <b>Игроки текущей ЛВК</b>",
                  "8 звёзд дают полную основную награду. Дополнительные медали распределяет руководство."]
         if data.get("partial"):
@@ -110,7 +102,7 @@ def cwl_screen(data, round_number=0, *, view="table", page=0):
             lines.append("Данные об участниках появятся после подтверждения сезона.")
         text, pager = _cwl_page(lines, players, page, "players", lambda item:
                               f"<b>{html.escape(str(item[1].get('name') or item[0])[:35])}</b> · "
-                              + cwl_player_progress(item[1]))
+                              + cwl_player_progress(item[1], data.get("partial", False)))
     elif view == "history":
         history = data.get("pastSeasons") or []
         lines = ["🏆 <b>История ЛВК</b>"]

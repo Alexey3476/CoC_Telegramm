@@ -49,3 +49,5 @@ configuration:
     name: Максимальный размер контекста AI (символов)
   ai_max_parallel:
     name: Максимум одновременных запросов к AI
+  ai_requests_per_minute:
+    name: Лимит AI-запросов участника в минуту

@@ -45,3 +45,19 @@ def test_battles_attribute_equal_th_hits_only_in_completed_own_wars():
         result["completedWars"] == 1 and result["recent"][0]["clan"]["tag"] == "#CLAN"
     )
     assert result["equalTHAttacks"] == {"#A": {"samples": 1, "averageStars": 2}}
+
+
+def test_mode_and_th_filter_use_town_hall_at_the_battle():
+    def war(mode, th, stars):
+        own = {"tag": "#CLAN", "members": [{"tag": "#A", "townHallLevel": th,
+               "attacks": [{"defenderTag": "#B", "stars": stars}]}]}
+        enemy = {"tag": "#OTHER", "members": [{"tag": "#B", "townHallLevel": th,
+                 "attacks": [{"defenderTag": "#A", "stars": stars}]}]}
+        return {"_warKind": mode, "state": "warEnded", "clan": own, "opponent": enemy}
+
+    history = SimpleNamespace(completed=lambda n: [war("war", 18, 1), war("war", 17, 3), war("cwl", 18, 3)])
+    result = battle_observations(history, "#CLAN", "war", 18)
+    assert result["mode"] == "war" and result["observedTH"] == 18
+    assert result["equalTHAttacks"]["#A"] == {"samples": 1, "averageStars": 1}
+    assert result["defense"]["#A"]["defenseIndex"] == 66.7
+    assert result["defense"]["#A"]["equalTHAttacks"] == 1

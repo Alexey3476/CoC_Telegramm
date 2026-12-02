@@ -173,7 +173,7 @@ def progress_changes(data: dict) -> list[str]:
     return lines
 
 
-def _latest_metrics(data: dict) -> list[str]:
+def metric_lines(data: dict, *, details: bool = False) -> list[str]:
     if not (series := data.get("metricSeries")):
         return []
     latest = series[-1]["metrics"]
@@ -181,16 +181,32 @@ def _latest_metrics(data: dict) -> list[str]:
     def value(number, unit=""):
         return f"{number:g}{unit}" if number is not None else "н/д"
 
-    lines = [f"\n<b>Рейтинги и наблюдения · {series[-1]['day']}</b>",
-             f"Сила аккаунта {value(latest.get('accountStrength'))} · "
-             f"донат {value((latest.get('activity') or {}).get('donations'))}"]
+    activity = latest.get("activity") or {}
+    lines = [f"Снимок {series[-1]['day']} · сила {value(latest.get('accountStrength'))}"]
     for mode, name in (("war", "КВ"), ("cwl", "ЛВК")):
         row = latest.get(mode) or {}
         sample = row.get("sample") or {}
-        lines.append(f"{name} · место {value(row.get('rank'))} · дисциплина {value(row.get('discipline'), '%')} "
-                     f"· атаки {value(row.get('attackQuality'), '%')} · защита {value(row.get('defense'), '%')}")
-        lines.append(f"Выборка {name} · {sample.get('wars', 0)} войн · {sample.get('attacks', 0)} атак · "
-                     f"{sample.get('equalTHDefenses', 0)} защит от равной TH")
+        if not details:
+            lines.append(f"{name} · место {value(row.get('rank'))} · атаки {value(row.get('attackQuality'), '%')} "
+                         f"· защита {value(row.get('defense'), '%')} ({sample.get('equalTHDefenses', 0)} равных TH)")
+            continue
+        components = row.get("components") or {}
+        confidence = {"low": "низкая", "medium": "средняя", "high": "высокая"}.get(row.get("confidence"), "н/д")
+        lines.append(f"{name} · рейтинг {value(row.get('ratingScore'))} · уверенность {confidence} · "
+                     f"выборка {sample.get('wars', 0)} войн")
+        if row.get("discipline") is not None:
+            lines.append(f"{name} · дисциплина {value(sample.get('attacks'))}/{value(sample.get('assignments'))} "
+                         f"= {value(row['discipline'], '%')} · в рейтинге {value(components.get('discipline'))}")
+        if row.get("attackQuality") is not None:
+            lines.append(f"{name} · качество атак {value(row['attackQuality'], '%')} "
+                         f"· в рейтинге {value(components.get('quality'))}")
+    interval = activity.get("interval") or {}
+    if interval and details:
+        labels = {"attackWins": "победы в атаке", "warStars": "военные звёзды",
+                  "donations": "донат", "clanCapitalContributions": "вклад в столицу"}
+        changes = [f"{labels[key]} +{n}" for key, n in interval["increases"].items() if key in labels]
+        observed = ", ".join(changes) or "счётчики не выросли"
+        lines.append(f"{interval['from']} → {interval['to']} · {observed}")
     return lines
 
 
@@ -202,6 +218,7 @@ def progress_text(data: dict, name: str, days: int, page: int = 0, *, details: b
     if details:
         report = data.get("ranked")
         lines = [f"⚔️ <b>Разбор боёв · {html.escape(str(name)[:50])}</b>"]
+        lines.extend(html.escape(line) for line in metric_lines(data, details=True))
         lines.extend(html.escape(line) for line in ranked_lines(report))
         lines.append("95% — интервал Уилсона для доли в журнале. Повторные соперники могут сужать его искусственно."
                      if report else "Пока нет разбора боёв.")
@@ -210,9 +227,12 @@ def progress_text(data: dict, name: str, days: int, page: int = 0, *, details: b
     if ladder:
         lines.append(html.escape(ladder))
     lines.extend(html.escape(line) for line in ranked_summary(data.get("ranked")))
-    lines.extend(_latest_metrics(data))
+    lines.extend(html.escape(line) for line in metric_lines(data))
     if not data.get("historyAvailable") and not data.get("metricComparisonDay"):
-        lines.append("Пока только один календарный день наблюдений. Сравнение появится после второго.")
+        if data.get("snapshotDay") or data.get("metricSeries"):
+            lines.append("Пока только один календарный день наблюдений. Сравнение появится после второго.")
+        else:
+            lines.append("За этот период ещё нет ежедневных снимков.")
     else:
         changes = progress_changes(data)
         page = page_index(page,len(changes),15)

@@ -581,9 +581,12 @@ async def verify_player(tag: str, body: PlayerVerificationRequest, request: Requ
     return {"verified": response.json().get("status") == "ok"}
 
 @app.get("/analytics/battles")
-async def clan_battle_observations(request: Request):
+async def clan_battle_observations(request: Request, mode: str | None = None, town_hall: int | None = None):
     from app.clan_observations import battle_observations
-    return await asyncio.to_thread(battle_observations, request.app.state.history, normalize_tag(settings.coc_clan_tag))
+    if mode not in {None, "war", "cwl"} or (town_hall is not None and not 1 <= town_hall <= 100):
+        raise HTTPException(422, "Unsupported battle observation filter")
+    return await asyncio.to_thread(battle_observations, request.app.state.history,
+                                  normalize_tag(settings.coc_clan_tag), mode, town_hall)
 
 
 @app.get("/analytics/growth")
@@ -595,3 +598,17 @@ async def clan_growth(request: Request, days: int = 30):
     tags = [m["tag"] for m in roster.get("memberList", []) if m.get("tag")][:50]
     rows = await asyncio.to_thread(growth, request.app.state.progress.path, tags, days)
     return {"days": days, "rankedBy": "expLevel delta", "members": len(tags), "players": rows}
+
+
+@app.get("/analytics/attacks/{tag}")
+async def player_attack_observations(tag: str, request: Request, mode: str | None = None):
+    from app.clan_observations import player_attack_log
+
+    if mode not in {None, "war", "cwl"}:
+        raise HTTPException(422, "Unsupported war mode")
+    try:
+        player_tag = normalize_tag(tag)
+    except InvalidTagError as exc:
+        raise HTTPException(422, "Invalid player tag") from exc
+    return await asyncio.to_thread(player_attack_log, request.app.state.history,
+                                   normalize_tag(settings.coc_clan_tag), player_tag, mode)

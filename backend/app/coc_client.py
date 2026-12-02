@@ -9,7 +9,7 @@ import httpx
 from app.cache import TTLCache
 
 from app.cache import get_cached_json, set_cached_json
-from app.cwl_seasons import GROUP_STATES, belongs_to, deduplicate, group_identity, round_tags, war_key
+from app.cwl_seasons import GROUP_STATES, belongs_to, deduplicate, group_identity, group_matches_clan, round_tags, war_key
 from app.settings import settings
 from app.war_history import WarHistory, summarize_wars
 from app.selection import SelectionStore, cwl_bonus_candidates, score_and_categorize
@@ -149,6 +149,8 @@ async def get_league_wars(
         group = await fetch_with_cache(client, redis, f"cwl:{clan_tag}", url)
     except NotFoundError:
         return {"state": "notInWar"}, []
+    if not group_matches_clan(group, clan_tag):
+        return {"state": "unavailable"}, []
     round_numbers = round_tags(group)
     season_id, _, _ = group_identity(group, round_numbers)
     # CWL normally has at most 28 wars in an eight-clan group.
@@ -164,7 +166,7 @@ async def get_league_wars(
                 if war_key(data) and (include_all or belongs_to(data, clan_tag)):
                     return {**data, "_warTag": tag, "_round": round_numbers[tag],
                             "_seasonId": season_id, "_warKind": "cwl"}
-            except (InvalidTagError, NotFoundError, RateLimitError, ForbiddenError, RuntimeError, TimeoutError):
+            except (InvalidTagError, NotFoundError, RateLimitError, ForbiddenError, UnauthorizedError, RuntimeError, TimeoutError):
                 return None
         return None
 
@@ -179,7 +181,7 @@ async def get_current_cwl(client, cache, history: WarHistory | None = None, *, i
         group, wars = await get_league_wars(client, cache, include_all=True)
     except (ForbiddenError, UnauthorizedError, RateLimitError, RuntimeError, TimeoutError):
         return {"state": "unavailable", "seasonId": None, "partial": True, "registeredMembers": []}, []
-    state = group.get("state")
+    state = group.get("state") if group_matches_clan(group, clan_tag) else "unavailable"
     if state not in GROUP_STATES:
         state = "notInWar" if state == "notInWar" else "unavailable"
         if state == "notInWar" and history:
@@ -197,7 +199,7 @@ async def get_current_cwl(client, cache, history: WarHistory | None = None, *, i
         for saved_war in saved:
             tag = saved_war["_warTag"]
             visible = fresh.get(tag, {}).get("state") == saved_war["state"]
-            if visible and not belongs_to(saved_war, clan_tag):
+            if visible and not belongs_to(saved_war, clan_tag) and war_key(saved_war) == war_key(fresh[tag]):
                 wars.append({**fresh[tag], "_seasonId": season_id})
             elif visible or saved_war["state"] == "warEnded":
                 wars.append(saved_war)

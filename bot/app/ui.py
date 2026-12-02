@@ -363,10 +363,23 @@ def lineup_message(data: dict, stage: str = "main", page: int = 0) -> str:
     return bounded_lines(rows)
 
 
-def cwl_player_progress(row: dict) -> str:
-    return (f"⭐ {row.get('stars', 0)} · сыграно {row.get('playedRounds', 0)}"
-            f" · до 8 звёзд {row.get('starsToEight', 8)} · пропуски {row.get('missedAttacks', 0)}"
-            f" · завершено назначений {row.get('wars', 0)}")
+def cwl_star_value(row: dict, partial=False) -> str:
+    stars = row.get("stars")
+    if type(stars) is not int or stars < 0:
+        return "н/д"
+    return f"{'≥' if partial or row.get('partial') else ''}{stars}/8"
+
+
+def cwl_player_progress(row: dict, partial=False) -> str:
+    partial = partial or row.get("partial")
+    lines = [f"Звёзды текущей ЛВК: {cwl_star_value(row, partial)}"]
+    if partial:
+        lines.append("учтены доступные раунды")
+    for field, label in (("playedRounds", "сыграно"), ("missedAttacks", "пропуски"),
+                         ("wars", "назначений завершено")):
+        if row.get(field) is not None:
+            lines.append(f"{label} {'≥' if partial else ''}{row[field]}")
+    return " · ".join(lines)
 
 
 def format_cwl_message(data: dict) -> str:

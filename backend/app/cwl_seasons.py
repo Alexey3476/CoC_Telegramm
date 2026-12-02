@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import tempfile
 from collections.abc import Iterable
@@ -21,6 +22,18 @@ def round_tags(group: dict) -> dict[str, int]:
             if isinstance(tag, str) and tag.startswith("#") and tag != "#0":
                 result.setdefault(tag, number)
     return result
+
+
+def group_matches_clan(group: dict, clan_tag: str) -> bool:
+    # The clan-specific endpoint can omit its roster. An explicit roster naming
+    # only other clans or a tag assigned to two rounds contradicts that endpoint.
+    clans = {row["tag"] for row in group.get("clans") or [] if row.get("tag")}
+    if clans and clan_tag not in clans:
+        return False
+    known = round_tags(group)
+    return all(known.get(tag, number) == number
+               for number, row in enumerate(group.get("rounds") or [], 1)
+               for tag in row.get("warTags") or [])
 
 
 def group_identity(group: dict, rounds: dict[str, int]) -> tuple[str | None, str | None, str | None]:
@@ -68,9 +81,9 @@ def _saved_war(war: dict, own: bool) -> dict:
     return result
 
 
-def _backup(path: str) -> None:
+def backup_before_migration(path: str, suffix: str) -> None:
     """Atomically publish a consistent SQLite copy, including uncheckpointed WAL."""
-    destination = Path(f"{path}.pre-cwl-v1.bak")
+    destination = Path(f"{path}{suffix}")
     if destination.exists():
         return
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as handle:
@@ -92,12 +105,14 @@ class CwlSeasons:
                 "SELECT name FROM sqlite_master WHERE type='table'"
             )}
             if "wars" in tables and "cwl_seasons" not in tables:
-                _backup(path)
+                backup_before_migration(path, ".pre-cwl-v1.bak")
             conn.execute("""CREATE TABLE IF NOT EXISTS cwl_seasons (
                 clan_tag TEXT NOT NULL, season_id TEXT NOT NULL,
                 api_season TEXT, group_id TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
                 PRIMARY KEY (clan_tag, season_id)
             )""")
+            if "group_clans" not in {row[1] for row in conn.execute("PRAGMA table_info(cwl_seasons)")}:
+                conn.execute("ALTER TABLE cwl_seasons ADD COLUMN group_clans TEXT")
             conn.execute("""CREATE TABLE IF NOT EXISTS cwl_rounds (
                 clan_tag TEXT NOT NULL, war_tag TEXT NOT NULL, season_id TEXT NOT NULL,
                 round_number INTEGER NOT NULL, state_rank INTEGER NOT NULL DEFAULT 0,
@@ -121,8 +136,20 @@ class CwlSeasons:
         """Only a currently verified group can unlock its previously saved war payloads."""
         rounds = round_tags(group)
         proposed, api_season, group_id = group_identity(group, rounds)
-        if not proposed or group.get("state") not in GROUP_STATES:
+        if not proposed or group.get("state") not in GROUP_STATES or not group_matches_clan(group, clan_tag):
             return None, [], {}
+        clan_tags = {row["tag"] for row in group.get("clans") or [] if row.get("tag")}
+        # Partial rosters cannot establish a full group fingerprint.
+        fingerprint = "|".join(sorted(clan_tags)) if len(clan_tags) == 8 else None
+        own_slots = {}
+        for war in wars:
+            tag = war.get("_warTag")
+            if tag not in rounds or not war_key(war):
+                continue
+            if fingerprint and any(war[side]["tag"] not in clan_tags for side in ("clan", "opponent")):
+                return None, [], {}
+            if belongs_to(war, clan_tag) and own_slots.setdefault(rounds[tag], tag) != tag:
+                return None, [], {}
         with self._connect() as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("BEGIN IMMEDIATE")
@@ -140,21 +167,34 @@ class CwlSeasons:
             if len(inferred_ids) > 1:
                 return None, [], {}
             season_id = next(iter(inferred_ids), proposed)
-            previous = conn.execute("""SELECT api_season,group_id FROM cwl_seasons
+            previous = conn.execute("""SELECT api_season,group_id,group_clans FROM cwl_seasons
                 WHERE clan_tag=? AND season_id=?""", (clan_tag, season_id)).fetchone()
             if previous and ((api_season and previous["api_season"] and api_season != previous["api_season"])
-                             or (group_id and previous["group_id"] and group_id != previous["group_id"])):
+                             or (group_id and previous["group_id"] and group_id != previous["group_id"])
+                             or (fingerprint and previous["group_clans"] and fingerprint != previous["group_clans"])):
                 return None, [], {}
+            for tag, number in conn.execute("""SELECT war_tag,round_number FROM cwl_rounds
+                WHERE clan_tag=? AND season_id=? AND own_war=1""", (clan_tag, season_id)):
+                if own_slots.get(number, tag) != tag:
+                    return None, [], {}
             if any(row["round_number"] != rounds[tag] for tag, row in mapped.items()):
                 return None, [], {}
+            # Overlapping pollers may finish out of order across a season change.
+            active = conn.execute("""SELECT s.season_id,s.api_season FROM cwl_active_group a
+                JOIN cwl_seasons s USING (clan_tag,season_id) WHERE a.clan_tag=?""",
+                (clan_tag,)).fetchone()
+            calendar_season = r"[0-9]{4}-(?:0[1-9]|1[0-2])"
+            if (active and re.fullmatch(calendar_season, active["api_season"] or "")
+                    and re.fullmatch(calendar_season, api_season or "") and api_season < active["api_season"]):
+                return None, [], {}
             now = datetime.now(timezone.utc).isoformat()
-            conn.execute("""INSERT INTO cwl_seasons VALUES (?,?,?,?,?,?)
+            conn.execute("""INSERT INTO cwl_seasons
+                (clan_tag,season_id,api_season,group_id,first_seen,last_seen,group_clans) VALUES (?,?,?,?,?,?,?)
                 ON CONFLICT(clan_tag,season_id) DO UPDATE SET last_seen=excluded.last_seen,
                 api_season=coalesce(cwl_seasons.api_season,excluded.api_season),
-                group_id=coalesce(cwl_seasons.group_id,excluded.group_id)""",
-                (clan_tag, season_id, api_season, group_id, now, now))
-            active = conn.execute("SELECT season_id FROM cwl_active_group WHERE clan_tag=?",
-                                  (clan_tag,)).fetchone()
+                group_id=coalesce(cwl_seasons.group_id,excluded.group_id),
+                group_clans=coalesce(cwl_seasons.group_clans,excluded.group_clans)""",
+                (clan_tag, season_id, api_season, group_id, now, now, fingerprint))
             if active is None or active["season_id"] != season_id:
                 conn.execute("""INSERT INTO cwl_active_group VALUES (?,?)
                     ON CONFLICT(clan_tag) DO UPDATE SET season_id=excluded.season_id""",
@@ -195,7 +235,7 @@ class CwlSeasons:
             old_war = json.loads(previous[0])
             if war_key(old_war)[1:] != war_key(war)[1:]:
                 return
-            if WAR_STATES[war["state"]] == previous[1]:
+            if own or WAR_STATES[war["state"]] == previous[1]:
                 old_attacks = sum(len(m.get("attacks") or []) for side in ("clan", "opponent")
                                   for m in (old_war.get(side) or {}).get("members") or [])
                 if old_attacks > received_attacks:
@@ -209,7 +249,7 @@ class CwlSeasons:
         tags = dict(unresolved)
         slots = ",".join("?" for _ in tags)
         for row in conn.execute(f"""SELECT payload FROM wars WHERE json_valid(payload)
-            AND json_extract(payload,'$._warKind')='cwl'
+            AND coalesce(json_extract(payload,'$._warKind'),'cwl')='cwl'
             AND json_extract(payload,'$._warTag') IN ({slots}) ORDER BY captured""", tuple(tags)):
             war = json.loads(row[0])
             tag = war["_warTag"]

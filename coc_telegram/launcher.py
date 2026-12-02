@@ -59,6 +59,7 @@ def build_env(options_path: Path) -> dict[str, str]:
         "ai_timeout_seconds": "AI_TIMEOUT_SECONDS",
         "ai_history_limit": "AI_HISTORY_LIMIT",
         "ai_context_chars": "AI_CONTEXT_CHARS",
+        "ai_requests_per_minute": "AI_REQUESTS_PER_MINUTE",
         "ai_max_parallel": "AI_MAX_PARALLEL",
     }
     for name, key in fields.items():

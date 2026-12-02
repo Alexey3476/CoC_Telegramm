@@ -52,10 +52,11 @@ class Settings(BaseSettings):
     ai_model: str = ""
     ai_api_key: SecretStr = Field(default=SecretStr(""), exclude=True)
     ai_system_prompt: str = Field(default="", repr=False, exclude=True)
-    ai_profanity_level: int = Field(default=1, ge=0, le=3)
+    ai_profanity_level: int = Field(default=2, ge=0, le=3)
     ai_timeout_seconds: int = Field(default=30, ge=1, le=120)
     ai_history_limit: int = Field(default=6, ge=0, le=12)
     ai_context_chars: int = Field(default=10000, ge=2000, le=24000)
+    ai_requests_per_minute: int = Field(default=8, ge=1, le=60)
     ai_max_parallel: int = Field(default=2, ge=1, le=4)
 
     @field_validator("clan_group_id", mode="before")
@@ -83,9 +84,7 @@ def mask_value(value: str | None) -> str:
     text = str(value)
     if not text.strip():
         return "<empty>"
-    if len(text) <= 10:
-        return "***"
-    return f"{text[:6]}...{text[-4:]}"
+    return "***"
 
 
 def describe_value(value: str | None, *, sensitive: bool = False) -> str:

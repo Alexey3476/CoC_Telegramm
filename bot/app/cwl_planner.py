@@ -95,7 +95,7 @@ def _name(value):
     return html.escape(str(value or "?")[:35])
 
 
-def _keyboard(view, number, count, page, pages, leader):
+def _keyboard(view, number, count, page, pages, leader, mutable=False):
     first = [[B(LABELS[k], callback_data=f"cwplan:{k}:{number}:0")]
              for k in LABELS if k != view and (leader or k not in PROTECTED)]
     arrows = []
@@ -105,6 +105,8 @@ def _keyboard(view, number, count, page, pages, leader):
         arrows.append(B("▶", callback_data=f"cwplan:{view}:{number}:{page + 1}"))
     if arrows:
         first.append(arrows)
+    if leader and mutable and view in {"team", "rotation"}:
+        first.append([B("✏️ Изменить состав", callback_data=f"cwedit:list:{number}:0:-")])
     if count:
         first.append([B(f"{n}" + (" ✓" if n == number else ""), callback_data=f"cwplan:{view}:{n}:0")
                       for n in range(1, count + 1)])
@@ -151,10 +153,12 @@ def planner_screen(data, view="schedule", number=0, page=0, *, leader=False):
         qualified = sum(p["stars"] >= 8 for p in rewards)
         count_label = f"Набрали 8 ⭐: {qualified}"
         if leader:
-            count_label += f" · по сценарию: {sum(p['projectedFullReward'] for p in rewards)}"
+            count_label += f" · по сценарию: {sum(bool(p['projectedFullReward']) for p in rewards)}"
         lines += [count_label, "8 ⭐ дают полную награду за место клана. Дополнительные бонусы распределяет руководство.", ""]
         for p in rewards[page * 10:(page + 1) * 10]:
-            line = f"{_name(p['name'])} · {p['stars']} ⭐ · осталось {p['starsToEight']}"
+            stars = f"≥{p['stars']}" if p.get("partial") else str(p["stars"])
+            remaining = p.get("starsToEight")
+            line = f"{_name(p['name'])} · Звёзды текущей ЛВК: {stars}/8 · до 8: {remaining if remaining is not None else 'неизвестно'}"
             if leader and p["plannedRounds"]:
                 line += " · раунды " + ", ".join(map(str, p["plannedRounds"]))
             lines.append(line)
@@ -199,7 +203,7 @@ def planner_screen(data, view="schedule", number=0, page=0, *, leader=False):
             entries = [p for p in row.get("lineup") or [] if p["reason"] in {"rotation", "preferred", "required"}]
             lines += ["Ротация допустима при сохранении запаса по звёздам и прикрытии двух верхних целей."]
             if entries:
-                stars = {p["tag"]: p["starsToEight"] for p in data.get("rewards") or []}
+                stars = {p["tag"]: p.get("starsToEight") if p.get("starsToEight") is not None else "неизвестно" for p in data.get("rewards") or []}
                 lines += [f"{_name(p['name'])} · {REASONS[p['reason']]} · до 8 ⭐: {stars.get(p['tag'], '—')}" for p in entries]
             elif row.get("mutable"):
                 lines.append("На этот раунд выбран боевой состав.")
@@ -213,7 +217,7 @@ def planner_screen(data, view="schedule", number=0, page=0, *, leader=False):
                               f"Для руководства: /cwlfix {number} #ТЕГ required|preferred|out|auto"))
     if view == "schedule" and row.get("mutable"):
         lines += ["", f"Свой ответ в личке: /cwlready {number} #ТЕГ ready|out|heroes|auto"]
-    return bounded_lines(lines), _keyboard(view, number, count, 0, 1, leader)
+    return bounded_lines(lines), _keyboard(view, number, count, 0, 1, leader, row.get("mutable", False))
 
 
 class CwlPlanner:
@@ -289,6 +293,64 @@ class CwlPlanner:
         await acknowledge(update)
         _, view, raw_number, raw_page = callback_data(update).split(":")
         await self.show(update, context, view, int(raw_number), int(raw_page))
+
+    async def edit_callback(self, update, context):
+        """Edit explicit leadership decisions with fresh authorization on every tap."""
+        await acknowledge(update)
+        if not await self._can_manage(update, context):
+            await self.send(update, "🛡️ Изменять состав может руководство CoC в личке.",
+                            reply_markup=back_buttons("menu_cwl"))
+            return
+        try:
+            _, action, raw_number, raw_page, argument = callback_data(update).split(":")
+            number, page = int(raw_number), int(raw_page)
+            plan = await self.load(context)
+            row = next((r for r in plan.get("rounds", []) if r["number"] == number), {})
+            if plan.get("status") != "ok" or not row.get("mutable"):
+                raise ValueError("Этот раунд сейчас закрыт для изменений.")
+            players = plan.get("registration") or []
+            if action == "set":
+                tag, value = argument.rsplit("_", 1)
+                if value not in DIRECTIVES or tag not in {p["tag"] for p in players}:
+                    raise ValueError("Игрок или решение больше недоступны. Обнови план.")
+                await asyncio.to_thread(self.store.put, settings.coc_clan_tag or "", plan["seasonId"],
+                                        number, tag, "instructions", value, update.effective_user.id)
+                # Recalculate from the newly saved decisions before showing the result.
+                await self.show(update, context, "team", number)
+                return
+            if action == "pick":
+                player = next((p for p in players if p["tag"] == argument), None)
+                if player is None:
+                    raise ValueError("Игрок больше не входит в подтверждённую заявку.")
+                labels = (("📌 Закрепить", "required"), ("👍 Предпочесть", "preferred"),
+                          ("🚫 Исключить", "out"), ("↩️ Автоподбор", "auto"))
+                keyboard = [[B(label, callback_data=f"cwedit:set:{number}:{page}:{argument}_{value}")]
+                            for label, value in labels]
+                keyboard.append([B("◀ К игрокам", callback_data=f"cwedit:list:{number}:{page}:-")])
+                await self.send(update, f"<b>Раунд {number} · {_name(player.get('name'))}</b>\nВыбери решение руководства.",
+                                reply_markup=K(keyboard))
+                return
+            if action != "list":
+                raise ValueError("Действие недоступно.")
+            page = page_index(page, len(players), 8)
+            keyboard = [[B(str(p.get("name") or p["tag"])[:35],
+                           callback_data=f"cwedit:pick:{number}:{page}:{p['tag']}")]
+                        for p in players[page * 8:(page + 1) * 8]]
+            arrows = []
+            if page:
+                arrows.append(B("◀", callback_data=f"cwedit:list:{number}:{page - 1}:-"))
+            if (page + 1) * 8 < len(players):
+                arrows.append(B("▶", callback_data=f"cwedit:list:{number}:{page + 1}:-"))
+            if arrows:
+                keyboard.append(arrows)
+            keyboard.append([B("◀ К составу", callback_data=f"cwplan:team:{number}:0")])
+            await self.send(update, f"<b>Изменить состав · раунд {number}</b>\nВыбери игрока из подтверждённой заявки.",
+                            reply_markup=K(keyboard))
+        except ValueError as exc:
+            await self.send(update, html.escape(str(exc)), reply_markup=back_buttons("menu_cwl"))
+        except (httpx.HTTPError, sqlite3.Error):
+            await self.send(update, "Изменение не сохранено. Попробуй снова позже.",
+                            reply_markup=back_buttons("menu_cwl"))
 
     async def _can_manage(self, update, context):
         if not update.effective_chat or update.effective_chat.type != "private" or not update.effective_user:

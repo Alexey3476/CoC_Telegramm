@@ -61,7 +61,10 @@ class WarHistory:
         regular, legacy_cwl = [], []
         for row in rows:
             war = json.loads(row[0])
-            (legacy_cwl if war.get("_warKind") == "cwl" else regular).append(war)
+            if war.get("_warKind") == "cwl" or (war.get("_warKind") is None and war.get("_warTag")):
+                legacy_cwl.append({**war, "_warKind": "cwl"})
+            else:
+                regular.append(war)
         cwl = deduplicate([*self.cwl.archived(limit=limit), *legacy_cwl])
         return sorted([*regular, *cwl], key=lambda war: war.get("startTime") or war.get("endTime") or "",
                       reverse=True)[:limit]
@@ -70,9 +73,10 @@ class WarHistory:
         """Historical CWL is independent of the regular-war reporting window."""
         with self._connect() as conn:
             rows = conn.execute("""SELECT payload FROM wars WHERE state='warEnded'
-                AND json_valid(payload) AND json_extract(payload,'$._warKind')='cwl'
+                AND json_valid(payload) AND (json_extract(payload,'$._warKind')='cwl'
+                    OR (json_extract(payload,'$._warKind') IS NULL AND json_extract(payload,'$._warTag') IS NOT NULL))
                 ORDER BY started DESC""").fetchall()
-        legacy = [war for row in rows if belongs_to(war := json.loads(row[0]), clan_tag)]
+        legacy = [{**war, "_warKind": "cwl"} for row in rows if belongs_to(war := json.loads(row[0]), clan_tag)]
         return deduplicate([*self.cwl.archived(clan_tag), *legacy])
 
     def regular_completed(self, clan_tag: str, limit: int = 100) -> list[dict]:
@@ -81,7 +85,7 @@ class WarHistory:
                 AND (json_extract(payload,'$.clan.tag')=? OR json_extract(payload,'$.opponent.tag')=?)
                 AND (json_extract(payload,'$._warKind')='war' OR
                      (json_extract(payload,'$._warKind') IS NULL
-                      AND json_extract(payload,'$.attacksPerMember')=2))
+                      AND json_extract(payload,'$._warTag') IS NULL AND json_extract(payload,'$.attacksPerMember')=2))
                 ORDER BY started DESC LIMIT ?""", (clan_tag, clan_tag, limit)).fetchall()
         return [json.loads(row[0]) for row in rows]
 

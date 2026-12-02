@@ -1,7 +1,10 @@
 """Assemble comparable daily metrics using the same evidence as the live ratings."""
 from __future__ import annotations
 
-from app.account_strength import evaluate
+import hashlib
+import json
+
+from app.account_strength import measure_with_basis
 from app.coc_client import lineup_player
 from app.extended_history import defense
 from app.selection import RATING_FORMULA_VERSION, SelectionStore, score_and_categorize
@@ -26,13 +29,17 @@ def build_metric_snapshots(clan_tag: str, roster: list[dict], profiles: list[dic
         tag = member["tag"]
         if not profile:
             continue
-        account = evaluate(profile)
+        account, signature = measure_with_basis(profile)
         snapshots[tag] = {
             "formulaVersion": RATING_FORMULA_VERSION, "clanTag": clan_tag,
             "accountStrength": account["accountStrength"],
             "accountStrengthVersion": account["formulaVersion"],
             "accountStrengthCoverage": account["coverage"],
-            "activity": {"donations": member.get("donations")},
+            # Same coverage alone permits different units or game-level caps.
+            "accountStrengthBasis": hashlib.sha256(json.dumps(signature).encode()).hexdigest()
+            if signature is not None else None,
+            "activity": {"donations": member.get("donations"), "leagueTier": (profile.get("leagueTier") or {}).get("name"),
+                         "attackWins": profile.get("attackWins"), "warStars": profile.get("warStars")},
         }
         for mode in ("war", "cwl"):
             result = computed[mode][tag]
@@ -43,7 +50,9 @@ def build_metric_snapshots(clan_tag: str, roster: list[dict], profiles: list[dic
                 "ratingScore": result["selectionScore"] if complete_roster else None,
                 "rank": result["clanRank"] if complete_roster else None,
                 "clanSize": len(roster), "weights": result["scoreWeights"],
+                "components": dict(result["scoreComponents"]),
                 "sample": {"wars": record.get("wars", 0), "attacks": record.get("attacksUsed", 0),
+                           "assignments": record.get("attacksPossible", 0),
                            "knownTargets": record.get("knownTargetAttacks", 0),
                            "defenses": defended.get("attacksReceived", 0),
                            "equalTHDefenses": defended.get("equalTHAttacks", 0)},
